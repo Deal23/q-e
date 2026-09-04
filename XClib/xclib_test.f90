@@ -509,10 +509,10 @@ PROGRAM xclib_test
       CYCLE
     ENDIF
 #if !defined(__LIBXC)
-    IF ( TRIM(dft)=='TB09'    .OR. TRIM(dft)=='SCAN' .OR. &
-         TRIM(dft)=='SCAN0'   .OR. TRIM(dft)=='SCA0' .OR. &
-         TRIM(dft)=='R2SCAN'  .OR. TRIM(dft)=='RSCAN'.OR. &
-         TRIM(dft)=='BEEF_LXC') THEN
+    IF ( TRIM(dft)=='TB09'    .OR. TRIM(dft)=='TB09PW' .OR. &
+         TRIM(dft)=='SCAN'    .OR. TRIM(dft)=='SCAN0'  .OR. &
+         TRIM(dft)=='SCA0'    .OR. TRIM(dft)=='R2SCAN' .OR. &
+         TRIM(dft)=='RSCAN'   .OR. TRIM(dft)=='BEEF_LXC') THEN
       id_vec(6)=idterm
       IF (mype==root) CALL print_test_status( skipped3 )
       CYCLE
