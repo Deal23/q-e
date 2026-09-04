@@ -367,6 +367,9 @@ MODULE qe_dft_refs
   ! RSCAN
   DATA dft_MGGA(8)%ref  / 'A. P. Bartók, J. R. Yates., JCP 150, 161101 (2019)' /
   DATA dft_MGGA(8)%wrn  / 'needs Libxc' /
+  ! TB09PW
+  DATA dft_MGGA(9)%ref  / 'F. Tran and P. Blaha, Phys.Rev.Lett. 102, 226401 (2009)' /
+  DATA dft_MGGA(9)%wrn  / 'needs Libxc, provides only potential' /
   !
   !
   ! ---- Full DFTs ----

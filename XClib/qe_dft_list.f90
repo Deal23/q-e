@@ -25,7 +25,7 @@ MODULE qe_dft_list
   !
   SAVE
   !
-  INTEGER, PARAMETER :: nxc=10, ncc=14, ngcx=51, ngcc=15, nmeta=8
+  INTEGER, PARAMETER :: nxc=10, ncc=14, ngcx=51, ngcc=15, nmeta=9
   CHARACTER(LEN=4)   :: dft_LDAx_name(0:nxc),  dft_LDAc_name(0:ncc),  &
                         dft_GGAx_name(0:ngcx), dft_GGAc_name(0:ngcc), &
                         dft_MGGA_name(0:nmeta)
@@ -36,7 +36,7 @@ MODULE qe_dft_list
      INTEGER :: IDs(6)
   END TYPE dft_label
   !
-  INTEGER, PARAMETER :: n_dft=43
+  INTEGER, PARAMETER :: n_dft=44
   TYPE(dft_label) :: dft_full(n_dft)
   !
   !
@@ -64,7 +64,7 @@ MODULE qe_dft_list
                        'Q2DC', 'xxxx','BEEC', 'xxxx' /                    !12 "  15
   ! MGGA exchange+correlation terms
   DATA dft_MGGA_name / 'NONE', 'TPSS', 'M06L', 'TB09', 'NONE', 'SCAN',  & ! 0 to  5
-                       'SCA0', 'xxxx', 'xxxx' /                           ! 6 "   8
+                       'SCA0', 'xxxx', 'xxxx', 'xxxx' /                   ! 6 "   9
   !
   !
   ! ---- Full DFTs (except vdW-DFs, those are still under Modules) ----
@@ -250,6 +250,10 @@ MODULE qe_dft_list
   DATA dft_full(43)%name     / 'BEEF_LXC' /
   DATA dft_full(43)%name2    / 'none'     /
   DATA dft_full(43)%IDs(1:6) / 0,0,0,15,0,0 /  ! placeholder; converted to LibXC ID 286
+  !
+  DATA dft_full(44)%name     / 'TB09PW' /
+  DATA dft_full(44)%name2    / 'none'   /
+  DATA dft_full(44)%IDs(1:6) / 0,0,0,0,9,0 /   ! placeholder; TB09 x + LibXC ID 12
   !
 CONTAINS
   !

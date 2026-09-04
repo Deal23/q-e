@@ -149,7 +149,7 @@ CONTAINS
     !     and BEEF_LXC functionals valid.
     !
     meta_libxc_short = imeta==3 .OR. imeta==5 .OR. &
-                       imeta==6 .OR. imeta==7 .OR. imeta==8
+                       imeta==6 .OR. imeta==7 .OR. imeta==8 .OR. imeta==9
     gga_libxc_short  = ( igcc == 15 )
     !
 #if defined(__LIBXC)
@@ -162,6 +162,13 @@ CONTAINS
         ! TB09
         imeta  = 208
         imetac = 231
+      CASE ( 9 )
+        ! TB09PW: TB09 with LDA correlation (Tran, Blaha (2009))
+        imeta  = 208
+        imetac = 0
+        icorr  = 12                ! XC_LDA_C_PW
+        is_libxc(2) = .TRUE.
+        is_libxc(6) = .FALSE.
       CASE ( 5 )
         ! SCAN
         imeta = 263
