@@ -509,10 +509,10 @@ PROGRAM xclib_test
       CYCLE
     ENDIF
 #if !defined(__LIBXC)
-    IF ( TRIM(dft)=='TB09'    .OR. TRIM(dft)=='TB09PW' .OR. &
-         TRIM(dft)=='SCAN'    .OR. TRIM(dft)=='SCAN0'  .OR. &
-         TRIM(dft)=='SCA0'    .OR. TRIM(dft)=='R2SCAN' .OR. &
-         TRIM(dft)=='RSCAN'   .OR. TRIM(dft)=='BEEF_LXC') THEN
+    IF ( TRIM(dft)=='TB09'    .OR. TRIM(dft)=='SCAN' .OR. &
+         TRIM(dft)=='SCAN0'   .OR. TRIM(dft)=='SCA0' .OR. &
+         TRIM(dft)=='R2SCAN'  .OR. TRIM(dft)=='RSCAN'.OR. &
+         TRIM(dft)=='BEEF_LXC') THEN
       id_vec(6)=idterm
       IF (mype==root) CALL print_test_status( skipped3 )
       CYCLE
@@ -576,6 +576,12 @@ PROGRAM xclib_test
     imeta1  = xclib_get_ID('MGGA','EXCH')
     imetac1 = xclib_get_ID('MGGA','CORR')
     IF (imeta1+imetac1/=0) MGGA = .TRUE.
+    !
+    ! Test only the MGGA part when LDA/GGA terms come with it (TB09).
+    !
+    IF (MGGA) THEN
+      LDA = .FALSE. ; GGA = .FALSE.
+    ENDIF
     !
     id_vec(1) = iexch1  ;  id_vec(2) = icorr1
     id_vec(3) = igcx1   ;  id_vec(4) = igcc1

@@ -149,7 +149,7 @@ CONTAINS
     !     and BEEF_LXC functionals valid.
     !
     meta_libxc_short = imeta==3 .OR. imeta==5 .OR. &
-                       imeta==6 .OR. imeta==7 .OR. imeta==8 .OR. imeta==9
+                       imeta==6 .OR. imeta==7 .OR. imeta==8
     gga_libxc_short  = ( igcc == 15 )
     !
 #if defined(__LIBXC)
@@ -159,15 +159,10 @@ CONTAINS
       !
       SELECT CASE ( imeta )
       CASE ( 3 )
-        ! TB09
-        imeta  = 208
-        imetac = 231
-      CASE ( 9 )
-        ! TB09PW: TB09 with LDA correlation (Tran, Blaha (2009))
+        ! TB09: TB09 with LDA correlation Tran and Blaha, PRL 102, 226401 (2009)
         imeta  = 208
         imetac = 0
-        icorr  = 12                ! XC_LDA_C_PW
-        is_libxc(2) = .TRUE.
+        icorr  = 4                 ! PW LDA correlation
         is_libxc(6) = .FALSE.
       CASE ( 5 )
         ! SCAN
@@ -199,9 +194,11 @@ CONTAINS
 #endif
     !
     ! ... warning for MGGA exch and non-MGGA corr or vice versa
+    !     (TB09 is exempt: LDA correlation is part of its definition)
     !
-    IF ( ((imeta==0 .AND. iexch+igcx/=0) .AND. (imetac/=0 .AND. icorr+igcc==0)) .OR. &
-         ((imeta/=0 .AND. iexch+igcx==0) .AND. (imetac==0 .AND. icorr+igcc/=0)) )   &
+    IF ( imeta/=208 .AND.                                                            &
+         (((imeta==0 .AND. iexch+igcx/=0) .AND. (imetac/=0 .AND. icorr+igcc==0)) .OR. &
+          ((imeta/=0 .AND. iexch+igcx==0) .AND. (imetac==0 .AND. icorr+igcc/=0))) )  &
       CALL xclib_infomsg( 'matching_shortIDs', 'WARNING: an MGGA functional of one &
                           &kind has been read together with a non-MGGA one of the &
                           &other kind. This is not a standard choice and has not &
@@ -1348,7 +1345,7 @@ CONTAINS
           shortname = 'RSCAN'
        ELSEIF (imeta==497 .AND. imetac==498) THEN
           shortname = 'R2SCAN'
-       ELSEIF (imeta==208 .AND. imetac==231) THEN
+       ELSEIF (imeta==208 .AND. imetac==0) THEN
           shortname = 'TB09'
        ENDIF
     ENDIF

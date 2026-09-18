@@ -29,6 +29,8 @@ Incompatible changes in 7.6.1 version(s)
     tiny differences wrt previous versions
   * "make pwall" compiles hp and tddfpt instead of pwcond
   * Meta-GGA: tiny differences in final total energies may appear 
+  * TB09 now uses LDA (PW) correlation as introduced in literature instead of
+    TPSS correlation (A. Fonari)
 
 New in 7.6.1 version(s) 
   * DFT+U+V, 'ortho-atomic' DFT+U speedup: see !2905, courtesy Moritz Gubler
