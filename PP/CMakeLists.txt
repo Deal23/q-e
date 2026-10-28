@@ -40,6 +40,7 @@ set(src_pp
     src/vasp_xml_module.f90
     src/wannier_proj.f90
     src/wannier_enrg.f90
+    src/wannier_decompose.f90
     src/work_function.f90
     src/write_p_avg.f90
     src/write_io_header.f90
@@ -56,9 +57,11 @@ endif()
 qe_enable_cuda_fortran("${src_pp}")
 
 qe_add_library(qe_pp ${src_pp})
-target_compile_definitions(qe_pp PRIVATE "__WANLIB")
+# wannier_mod.f90 declares the Wannier90 library handle, so qe_pp needs the
+# Wannier90 modules as well, not just the pw2wannier90.x executable
 target_link_libraries(qe_pp
     PRIVATE
+        qe_wannier90
         qe_openmp_fortran
         qe_pw
         qe_modules
@@ -246,7 +249,12 @@ target_link_libraries(qe_pp_pw2wannier90_exe
         qe_fftx
         qe_upflib
         qe_xclib
-        qe_lapack)
+        qe_lapack
+        qe_wannier90)
+# wan_mode='library' drives Wannier90 through w90_library instead of writing
+# .nnkp/.amn/.mmn. qe_wannier90 is an INTERFACE target carrying the library and
+# its module directory, for the submodule and for -DWANNIER90_ROOT alike, so
+# the dependency is all that is needed.
 
 ###########################################################
 # wannier2pw.x
@@ -264,7 +272,11 @@ target_link_libraries(qe_pp_wannier2pw_exe
         qe_fftx
         qe_upflib
         qe_xclib
-        qe_lapack)
+        qe_lapack
+        qe_wannier90)
+# wannier_mod.f90 (part of qe_pp) uses w90_library, same as pw2wannier90.x's
+# wan_mode='library' path above -- qe_wannier90 is needed here too so the
+# w90_library.mod dependency chain (e.g. w90_comms.mod) is on the include path.
 
 ###########################################################
 # pw2critic.x

@@ -12,7 +12,6 @@ MODFLAGS= $(BASEMOD_FLAGS)
 LD1OBJS = \
 add_exchange.o \
 all_electron.o \
-ascheq.o \
 ascheqps.o \
 ascheqps_drv.o \
 c6_dft.o \
@@ -88,7 +87,6 @@ set_sl3.o \
 sic_correction.o \
 starting_potential.o \
 start_potps.o \
-start_scheq.o \
 test_bessel.o \
 trou.o \
 vdpack.o \
@@ -127,6 +125,13 @@ clean:
 	- /bin/rm -f ../../bin/ld1.x
 
 
+ifneq ($(TOLERATE_MISSING_DEPEND),)
+-include make.depend
+else
+ifeq ($(wildcard make.depend),)
+$(error make.depend not found in $(CURDIR) -- run "make depend" first, or "make veryclean"/"make distclean" to clean without it)
+endif
 include make.depend
+endif
 
 

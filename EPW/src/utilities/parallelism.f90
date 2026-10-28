@@ -180,7 +180,7 @@
     !-----------------------------------------------------------------------
     !
     !-----------------------------------------------------------------------
-    SUBROUTINE fkbounds(nktot, lower_bnd, upper_bnd)
+    SUBROUTINE fkbounds(nktot, lower_bnd, upper_bnd, ipool)
     !-----------------------------------------------------------------------
     !!
     !!   Subroutine finds the lower and upper bounds a k-grid in parallel
@@ -201,10 +201,18 @@
     !! Lower kpt bounds for that image pool
     INTEGER, INTENT(out) :: upper_bnd
     !! Upper kpt for that image pool
+    INTEGER, INTENT(in), OPTIONAL :: ipool
+    !! Pool to report on, counted from zero. Defaults to my_pool_id; pass it to
+    !! get the bounds of a pool other than the current one
     !
 #if defined(__MPI)
     !
     INTEGER :: nkl, nkr
+    INTEGER :: pool_id
+    !! The pool the bounds are wanted for
+    !
+    pool_id = my_pool_id
+    IF (PRESENT(ipool)) pool_id = ipool
     !
     ! find the bounds of k-dependent arrays in the parallel case
     ! number of kpoint blocks, kpoints per pool and reminder
@@ -214,12 +222,12 @@
     !
     ! the reminder goes to the first nkr pools (0...nkr-1)
     !
-    IF (my_pool_id < nkr ) nkl = nkl + 1
+    IF (pool_id < nkr ) nkl = nkl + 1
     !
     ! the index of the first k point in this pool
     !
-    lower_bnd = my_pool_id * nkl + 1
-    IF (my_pool_id >= nkr ) lower_bnd = my_pool_id * nkl + 1 + nkr
+    lower_bnd = pool_id * nkl + 1
+    IF (pool_id >= nkr ) lower_bnd = pool_id * nkl + 1 + nkr
     !
     ! the index of the last k point in this pool
     !
@@ -664,6 +672,43 @@
     !--------------------------------------------------------------------
     END SUBROUTINE poolgather_int
     !--------------------------------------------------------------------
-  !-----------------------------------------------------------------------
+    !
+    !--------------------------------------------------------------------
+    SUBROUTINE para_outputs_init()
+    !--------------------------------------------------------------------
+    !!
+    !! Create a directory where output files of
+    !! each pool and image is stored.
+    !!
+    !--------------------------------------------------------------------
+    USE mp_global,        ONLY : my_pool_id, inter_pool_comm, my_image_id
+    USE mp,               ONLY : mp_barrier
+    USE mp_world,         ONLY : mpime, world_comm
+    USE io_global,        ONLY : stdout
+    USE io_files,         ONLY : create_directory
+    !
+    IMPLICIT NONE
+    !
+    INTEGER :: ios
+    !! INTEGER variable for I/O control
+    CHARACTER(LEN = 256) :: my_image_id_ch
+    !! image id
+    CHARACTER(LEN = 256) :: my_pool_id_ch
+    !! pool id
+    CHARACTER(LEN = 256) :: filename
+    !! filename for output redirection
+    !
+    WRITE(my_image_id_ch, '(I0)') my_image_id
+    WRITE(my_pool_id_ch, '(I0)') my_pool_id
+    !
+    IF (my_image_id == 0) CALL create_directory('para_outs')
+    CALL mp_barrier(world_comm)
+    CLOSE(stdout)
+    !
+    filename = 'para_outs/'//'image'//TRIM(ADJUSTL((my_image_id_ch)))//'_pool'//TRIM(ADJUSTL((my_pool_id_ch)))
+    OPEN(UNIT = stdout, FILE = filename, STATUS = 'replace', ACTION = 'write', IOSTAT = ios)
+    !
+    !-----------------------------------------------------------------------
+    END SUBROUTINE para_outputs_init
   END MODULE parallelism
   !-----------------------------------------------------------------------

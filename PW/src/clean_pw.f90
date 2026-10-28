@@ -51,6 +51,7 @@ SUBROUTINE clean_pw( lflag )
   !
   USE london_module,        ONLY : dealloca_london
   USE xdm_module,           ONLY : cleanup_xdm
+  USE ctb09,                ONLY : ae_deallocate
   USE constraints_module,   ONLY : deallocate_constraint
   USE realus,               ONLY : deallocate_realsp
   USE pseudo_types,         ONLY : deallocate_pseudo_upf
@@ -110,6 +111,7 @@ SUBROUTINE clean_pw( lflag )
      !
      CALL dealloca_london()
      CALL cleanup_xdm()
+     CALL ae_deallocate()
      CALL dftd3_clean()
      CALL deallocate_constraint()
      CALL deallocate_tetra()
@@ -150,8 +152,10 @@ SUBROUTINE clean_pw( lflag )
   !
   IF ( ALLOCATED( psic    ) )    DEALLOCATE( psic    )
   IF ( ALLOCATED( psic_nc ) )    DEALLOCATE( psic_nc )
-  !$acc exit data delete(vrs)
-  IF ( ALLOCATED( vrs     ) )    DEALLOCATE( vrs     )
+  IF ( ALLOCATED( vrs     ) ) THEN
+     !$acc exit data delete(vrs)
+     DEALLOCATE( vrs     )
+  END IF
   !
   ! ... arrays allocated in allocate_locpot.f90 ( and never deallocated )
   !
@@ -168,10 +172,14 @@ SUBROUTINE clean_pw( lflag )
   !
   ! ... arrays allocated in init_run.f90 ( and never deallocated )
   !
-  !$acc exit data delete(g2kin)
-  IF ( ALLOCATED( g2kin ) )      DEALLOCATE( g2kin )
-  !$acc exit data delete(et)
-  IF ( ALLOCATED( et ) )         DEALLOCATE( et )
+  IF ( ALLOCATED( g2kin ) ) THEN
+     !$acc exit data delete(g2kin)
+     DEALLOCATE( g2kin )
+  END IF
+  IF ( ALLOCATED( et ) ) THEN
+     !$acc exit data delete(et)
+     DEALLOCATE( et )
+  END IF
   IF ( ALLOCATED( wg ) )         DEALLOCATE( wg )
   IF ( ALLOCATED( btype ) )      DEALLOCATE( btype )
   !

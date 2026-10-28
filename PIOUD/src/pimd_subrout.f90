@@ -1686,6 +1686,7 @@ subroutine pimd_allocation
    allocate(vcm(ndimMD,nbeadMD))
    allocate(rcm(ndimMD,nbeadMD))
    ALLOCATE( pes(nbeadMD) )
+   pes = 0.0_DP
    ALLOCATE( stress_pes_md( 6, nbeadMD ) )
    
    rpos=0.0
@@ -2304,23 +2305,6 @@ subroutine cumul1(a,b,c,n)
   return
 
 end subroutine cumul1
-
-subroutine scnd(t)
-
-  implicit none
-  real(8) :: t
-  real(4) :: etime
-  real(4), dimension (:), allocatable :: tarray
-
-  allocate(tarray(2))
-
-  t = etime(tarray)
-  t = tarray(1)
-   
-  deallocate(tarray)
-
-  return
-end subroutine scnd
 
 subroutine sprint(unit,jndex,dim,string)
       

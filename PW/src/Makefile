@@ -56,6 +56,7 @@ compute_qdipol.o \
 compute_qdipol_so.o \
 compute_ux.o \
 Coul_cut_2D.o \
+ctb09.o \
 d_matrix.o \
 data_structure.o \
 diag_direct.o \
@@ -309,4 +310,11 @@ libpw.a : $(PWLIBS)
 clean :
 	- /bin/rm -f *.x *.o *.a *~ *_tmp.f90 *.d *.mod *.i *.L
 
+ifneq ($(TOLERATE_MISSING_DEPEND),)
+-include make.depend
+else
+ifeq ($(wildcard make.depend),)
+$(error make.depend not found in $(CURDIR) -- run "make depend" first, or "make veryclean"/"make distclean" to clean without it)
+endif
 include make.depend
+endif

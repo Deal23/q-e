@@ -21,13 +21,16 @@ MODULE dft_setting_routines
   !
   PUBLIC :: xclib_set_dft_from_name, xclib_set_dft_IDs,           &
             xclib_set_auxiliary_flags, xclib_set_threshold,       &
-            xclib_set_exx_fraction, xclib_set_finite_size_volume, &
+            xclib_set_exx_fraction, xclib_set_exx_lr_fraction,    &
+            xclib_set_finite_size_volume, &
             set_screening_parameter, set_gau_parameter
   PUBLIC :: xclib_get_name, xclib_get_ID,             & 
             xclib_get_dft_short, xclib_get_dft_long,  &
-            xclib_get_exx_fraction, xclib_get_finite_size_cell_volume, &
+            xclib_get_exx_fraction, xclib_get_exx_lr_fraction,    &
+            xclib_get_finite_size_cell_volume, &
             get_screening_parameter, get_gau_parameter
   PUBLIC :: xclib_dft_is, xclib_dft_is_libxc, xclib_init_libxc,  &
+            xclib_dft_needs_laplacian,                           &
             start_exx, stop_exx, dft_has_finite_size_correction, &
             exx_is_active, igcc_is_lyp, xclib_reset_dft, dft_force_hybrid, &
             xclib_finalize_libxc
@@ -507,6 +510,7 @@ CONTAINS
     USE kind_l,              ONLY: DP
     USE dft_setting_params,  ONLY: iexch, icorr, igcx, igcc, imeta, imetac, &
                                    islda, isgradient, ismeta, exx_fraction, &
+                                   exx_lr_fraction,                         &
                                    screening_parameter, gau_parameter,      &
                                    ishybrid, has_finite_size_correction,    &
                                    is_libxc, exx_term, max_flags
@@ -561,6 +565,12 @@ CONTAINS
        exx_fraction = 0.20_DP
        screening_parameter = 0.106_DP
     ENDIF
+    ! CAM
+    IF ( igcx == 52) THEN
+       exx_fraction = 1.0_DP
+       exx_lr_fraction = -0.8_DP
+       screening_parameter = 0.7_DP
+    END IF
     ! gau-pbe
     IF ( igcx==20 .AND. .NOT.is_libxc(3) ) THEN
        exx_fraction = 0.24_DP
@@ -705,6 +715,18 @@ CONTAINS
     RETURN
   END SUBROUTINE xclib_set_exx_fraction
   !-----------------------------------------------------------------------
+  SUBROUTINE xclib_set_exx_lr_fraction( exx_lr_fraction_ )
+    !! Impose input parameter as exact exchange fraction value
+    USE kind_l,             ONLY: DP
+    USE dft_setting_params, ONLY: exx_lr_fraction
+    IMPLICIT NONE
+    REAL(DP), INTENT(IN) :: exx_lr_fraction_
+    !! Imposed value of exact exchange fraction
+    exx_lr_fraction = exx_lr_fraction_
+    WRITE( stdout,'(5x,a,f6.2)') 'EXX (lr) fraction changed: ', exx_lr_fraction
+    RETURN
+  END SUBROUTINE xclib_set_exx_lr_fraction
+  !-----------------------------------------------------------------------
   SUBROUTINE dft_force_hybrid( request )
     !! Impose hybrid condition.
     USE dft_setting_params, ONLY: ishybrid
@@ -740,6 +762,16 @@ CONTAINS
      RETURN
   END FUNCTION xclib_get_exx_fraction
   !-----------------------------------------------------------------------
+  FUNCTION xclib_get_exx_lr_fraction()
+     !! Recover exact exchange fraction in the long range.
+     USE kind_l,             ONLY: DP
+     USE dft_setting_params, ONLY: exx_lr_fraction
+     IMPLICIT NONE
+     REAL(DP) :: xclib_get_exx_lr_fraction
+     xclib_get_exx_lr_fraction = exx_lr_fraction
+     RETURN
+  END FUNCTION xclib_get_exx_lr_fraction
+  !-----------------------------------------------------------------------
   !
   !
   !============ PBE gau-screening ========================================
@@ -758,7 +790,7 @@ CONTAINS
     lxc_cond4 = (igcx==0 .AND.is_libxc(4) .AND. fkind==XC_EXCHANGE_CORRELATION)
 #endif
     IF ((ABS(scrparm_)>0.d0.AND.(igcx/=0.AND.igcx/=12.AND.(igcx<32.OR.igcx>35) &
-        .AND.igcx/=47).AND..NOT.is_libxc(3))) THEN
+        .AND.igcx/=47.AND.igcx/=52).AND..NOT.is_libxc(3))) THEN
       IF (.NOT.lxc_cond4) THEN
         CALL xclib_infomsg( 'set_screening_parameter', 'WARNING: the screening &
                              &parameter seems inconsistent with the chosen inpu&
@@ -955,6 +987,34 @@ CONTAINS
      !
   END FUNCTION
   !
+  !--------------------------------------------------------------------
+  FUNCTION xclib_dft_needs_laplacian()
+     !-----------------------------------------------------------------
+     !! TRUE if one of the MGGA terms of the current functional depends
+     !! on the laplacian of the density (Libxc flag
+     !! XC_FLAGS_NEEDS_LAPLACIAN). Callers that are able to provide the
+     !! laplacian can use it to decide whether it has to be computed.
+     !
+#if defined(__LIBXC)
+     USE dft_setting_params,  ONLY: is_libxc, libxc_flags
+#endif
+     !
+     IMPLICIT NONE
+     !
+     LOGICAL :: xclib_dft_needs_laplacian
+     !
+     xclib_dft_needs_laplacian = .FALSE.
+     !
+#if defined(__LIBXC)
+     IF ( is_libxc(5) ) xclib_dft_needs_laplacian = libxc_flags(5,15) == 1
+     IF ( is_libxc(6) ) xclib_dft_needs_laplacian = xclib_dft_needs_laplacian &
+                                                    .OR. libxc_flags(6,15) == 1
+#endif
+     !
+     RETURN
+     !
+  END FUNCTION
+  !
   !-----------------------------------------------------------------------
   SUBROUTINE xclib_reset_dft()
     !---------------------------------------------------------------------
@@ -1082,7 +1142,7 @@ CONTAINS
   END SUBROUTINE xclib_get_finite_size_cell_volume
   !
   !--------------------------------------------------------------------------
-  SUBROUTINE xclib_init_libxc( xclib_nspin, domag )
+  SUBROUTINE xclib_init_libxc( xclib_nspin, domag, lapl_provided )
     !------------------------------------------------------------------------
     !! Initialize Libxc functionals, if present.
     USE dft_setting_params,  ONLY: iexch, icorr, igcx, igcc, imeta, imetac,   &
@@ -1097,10 +1157,13 @@ CONTAINS
 #endif
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: xclib_nspin
-    LOGICAL, INTENT(IN) :: domag
     !! 1: unpolarized case; 2: polarized
+    LOGICAL, INTENT(IN) :: domag
+    !! TRUE if total magnetization is present (only used when nspin=4)
+    LOGICAL, INTENT(IN) :: lapl_provided
+    !! TRUE if the caller passes the density laplacian to \(\texttt{xc_metagcx}\)
     INTEGER :: i, ii, iid, iexx, iscr, ip, nspin0, iflag, family
-    INTEGER :: id_vec(6), flags_tot
+    INTEGER :: id_vec(6), flags_tot, nflags
     !
 #if defined(__LIBXC)
     CHARACTER(LEN=100) :: pdesc
@@ -1190,10 +1253,14 @@ CONTAINS
           IF ( libxc_flags(iid,14) == 1 ) &
             WRITE(stdout,'(4X,"WARNING: libxc functional with ID ",I4," is still ", &
                       &/4X,"in development.")' ) id_vec(iid)
-          IF ( libxc_flags(iid,15) == 1 ) &
+          IF ( libxc_flags(iid,15) == 1 .AND. .NOT. lapl_provided ) &
             WRITE(stdout,'(/5X,"WARNING: libxc functional with ID ",I4," depends on",  &
                           &/5X," the laplacian of the density, which is currently set",&
                           &/5X," to zero.")' ) id_vec(iid)
+          IF ( libxc_flags(iid,15) == 1 .AND. libxc_flags(iid,0) == 1 ) &
+            WRITE(stdout,'(/5X,"WARNING: libxc functional with ID ",I4," depends on",  &
+                          &/5X," the laplacian of the density: the dE/d(lapl rho) term",&
+                          &/5X," of the potential is neglected.")' ) id_vec(iid)
         ENDIF
       ENDIF  
     ENDDO

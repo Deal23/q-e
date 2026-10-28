@@ -1,11 +1,28 @@
 Fixed in 8.0 version 
+  (8.0 also includes all fixes and new features listed for 7.6.1)
   * ...
 Incompatible changes in 8.0 version 
   * ...
 New in 8.0 version 
+  * Linear mixing of the magnetization during the first SCF iterations,
+    with the charge mixed by Broyden, then switch to full Broyden: new
+    variables simple_magn_mix, maxlinmix, simplemix (Aurora Ponzi)
+  * pw2wannier90: new write_vmn, write_pmn options for velocity and momentum
+    matrix elements (Martin Thümmler and Jae-Mo Lihm)
+  * pw2wannier90: wan_mode='library' uses Wannier90 v4 and runs the
+    Wannierization in parallel
+  * EPW: Wannierization uses Wannier90 v4 and runs in parallel
+  * pw2wannier90: new wan_mode='decompose', projecting Wannier-function
+    densities onto Gaussian radial functions times real spherical harmonics
+    (Edward Linscott)
   * ...
 
 Fixed in 7.6.1 version(s)
+  (all changes in 7.6.1 are backports from the development version 8.0)
+  * Stress for hybrid functionals: the contribution of the q=0 divergent
+    term was missing and the normalization was wrong (Pietro Delugas)
+  * Gau-PBE: wrong density derivative of the exchange enhancement factor,
+    affecting potential and stress (Pietro Delugas)
   * Missing initialization of some PAW arrays (issue #863, courtesy Minkyu Park)
   * XML reading problem with some PPs (issue #857, courtesy Victor Yu)
   * The averaging of full-relativistic PPs for usage without spin-orbit was 
@@ -17,14 +34,29 @@ Fixed in 7.6.1 version(s)
     (see !2907, courtesy Jae-Mo Limh)
   * Incorrect __WIN32 replaced by _WIN32 (see !2909, courtesy Robert Rueger)
   * Gross mistake in compute_qq*, existing since 3 years. May have affected
-    EELS and Berry phase calculations with USPP
+    EELS and Berry phase calculations with USPP. Also in compute_qq*: missing
+    initialization for norm-conserving PPs could leads to unpredictable Berry
+    phases if US and NC PPs are mixed (see !2941, courtesy Ikenna Odinaka)
+  * Meta-GGA with Libxc: the xc energy density and potentials were set to
+    zero where |grad rho|^2 <= grho2_threshold_mgga, e.g. at atoms on FFT grid
+    points (issue #903, courtesy Derk Joester). Fixed for nspin=1 and nspin=2,
+    so that the two give the same results for a non-magnetic system. The
+    kinetic energy density is now tested against tau_threshold_mgga and not
+    against rho_threshold_mgga. The internal TPSS and M06L functionals are
+    not yet corrected
   * Too small thresholds for rho and grho2 in meta-GGA lead to numerical noise 
     (Pietro Delugas)
+  * Meta-GGA stress was wrong for ecutrho > 4*ecutwfc and depended on the
+    parallelization: kinetic-energy-density terms on the dense grid were
+    used as if on the smooth grid (issue #882, courtesy Derk Joester)
   * Symmetrization error in noncolinear magnetic phonon calculations
     See !2931, courtesy Seung-Ju Hong
     
-
 Incompatible changes in 7.6.1 version(s)
+  * Stress for hybrid functionals changes (previous values were wrong).
+    With ultrasoft or PAW pseudopotentials the stress for hybrid
+    functionals is not computed, variable-cell calculations stop
+  * Gau-PBE: results change slightly
   * Full-relativistic PPs in calculations with no spin-orbit may yield 
     tiny differences wrt previous versions
   * "make pwall" compiles hp and tddfpt instead of pwcond
@@ -33,8 +65,19 @@ Incompatible changes in 7.6.1 version(s)
     TPSS correlation (A. Fonari)
 
 New in 7.6.1 version(s) 
+  * Dielectric-dependent range-separated (CAM-type) hybrid functionals,
+    input_dft='CAM', new variable exx_lr_fraction; stress available with
+    norm-conserving PPs. See !2870, courtesy Wei Chen; W. Chen, G. Miceli,
+    G.-M. Rignanese, A. Pasquarello, Phys. Rev. Materials 2, 073803 (2018)
+  * XML schema qes_260928: exx_lr_fraction and CAM, magnetization mixing
+    parameters, cp.x STATUS units (backward compatible)
   * DFT+U+V, 'ortho-atomic' DFT+U speedup: see !2905, courtesy Moritz Gubler
-
+  * XClib: xc_metagcx has a new argument for the Laplacian of the density
+    and xclib_init_libxc a new logical argument (lapl_provided); codes
+    calling XClib directly must be updated (see !2925, courtesy Sasha Fonari)
+  * New CTB09 functional (input_dft='ctb09', needs Libxc): TB09 with the
+    parameter c computed self-consistently from the density, with a correction
+    from the all-electron atom (see !2926, !2929, courtesy Sasha Fonari)
 Fixed in 7.6 version:
   * Stress for meta-GGA functionals was broken (Marc Slot, Pietro Delugas) 
   * pw2wannier90: Fix gamma_only bug in write_plot (Jae-Mo Lihm)
@@ -147,7 +190,7 @@ Fixed in 7.3.1 version:
   * f channel of GTH pseudopotentials fixed again (see issue #86 on gitlab)
     Thanks to Chang Liu for reporting.
   * Distributed parallel diagonalization (option -nd N with N=4,9,16,25,...) 
-    crashed when used together with NVidia GPUs (thanks to Laura Bellentani)
+    crashed when used together with NVIDIA GPUs (thanks to Laura Bellentani)
   * Old PPs with zero nonlocal part were crashing in parallel execution
     (see issue #633 on gitlab). Affects v.7.3. Thanks to Ye Luo for reporting 
   * assume_isolated='2D' was giving wrong results when used with Gamma tricks
@@ -229,7 +272,7 @@ Fixed in v.7.2:
 
 New in 7.1 version:
   * DFT+RISM (1D, 3D, Laue) by S. Nishihara & M. Otani [Phys. Rev. B 96, 115429 (2017)].
-  * Improved, streamlined and extended porting to NVidia GPUs
+  * Improved, streamlined and extended porting to NVIDIA GPUs
   * KCW package for Koopmans-compliant functionals in a Wannier representation:
     https://journals.aps.org/prx/abstract/10.1103/PhysRevX.8.021051.
     Developed and maintained by N. Colonna, R. de Gennaro, E. Linscott

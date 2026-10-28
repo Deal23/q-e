@@ -30,6 +30,7 @@ MODULE xc_lib
             xclib_set_auxiliary_flags,         &
             xclib_set_threshold,               &
             xclib_set_exx_fraction,            &
+            xclib_set_exx_lr_fraction,         &
             xclib_set_finite_size_volume,      &
             set_screening_parameter,           &
             set_gau_parameter
@@ -39,6 +40,7 @@ MODULE xc_lib
             xclib_get_dft_short,               &
             xclib_get_dft_long,                &
             xclib_get_exx_fraction,            &
+            xclib_get_exx_lr_fraction,         &
             xclib_get_finite_size_cell_volume, &
             get_screening_parameter,           &
             get_gau_parameter        
@@ -47,6 +49,7 @@ MODULE xc_lib
             xclib_dft_is_libxc,                &
             xclib_init_libxc,                  &
             xclib_finalize_libxc,              &
+            xclib_dft_needs_laplacian,         &
             set_libxc_ext_param,               &
             get_libxc_ext_param,               &
             start_exx, stop_exx,               &
@@ -87,12 +90,13 @@ MODULE xc_lib
   !
   !
   INTERFACE xc_metagcx
-     SUBROUTINE xc_metagcx( length, ns, np, rho, grho, tau, ex, ec, v1x, v2x, v3x, &
-                            v1c, v2c, v3c, gpu_args_ )
+     SUBROUTINE xc_metagcx( length, ns, np, rho, grho, tau, lapl, ex, ec, v1x, v2x, &
+                            v3x, v1c, v2c, v3c, gpu_args_ )
        USE kind_l, ONLY: DP
        IMPLICIT NONE
        INTEGER,  INTENT(IN) :: length, ns, np
-       REAL(DP), INTENT(IN) :: rho(length,ns), grho(3,length,ns), tau(length,ns)
+       REAL(DP), INTENT(IN) :: rho(length,ns), grho(3,length,ns), tau(length,ns), &
+                               lapl(length,ns)
        REAL(DP), INTENT(OUT) :: ex(length), ec(length)
        REAL(DP), INTENT(OUT) :: v1x(length,ns), v2x(length,ns), v3x(length,ns)
        REAL(DP), INTENT(OUT) :: v1c(length,ns), v2c(np,length,ns), v3c(length,ns)

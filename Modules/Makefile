@@ -11,6 +11,7 @@ MODFLAGS=$(BASEMOD_FLAGS)
 
 MODULES = \
 additional_kpoints.o \
+atomic_radial.o \
 atomic_wfc_mod.o \
 autopilot.o \
 ions_nose.o \
@@ -89,6 +90,7 @@ mbdlib.o\
 version.o \
 wannier_gw.o\
 wannier_new.o \
+wannier90_readback.o \
 wavefunctions.o \
 ws_base.o \
 xc_vdW_DF.o \
@@ -239,6 +241,13 @@ clean :
 	- /bin/rm -f *.o *.a *.d *.i *~ *_tmp.f90 *.mod *.L
 
 
+ifneq ($(TOLERATE_MISSING_DEPEND),)
+-include make.depend
+else
+ifeq ($(wildcard make.depend),)
+$(error make.depend not found in $(CURDIR) -- run "make depend" first, or "make veryclean"/"make distclean" to clean without it)
+endif
 include make.depend
+endif
 
 
