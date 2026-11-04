@@ -448,7 +448,7 @@ MODULE qe_dft_refs
   ! M06L
   DATA dft_full_descr(35) / 'M06L Meta-GGA' /
   ! TB09
-  DATA dft_full_descr(36) / 'TB09 Meta-GGA exchange potential + PW LDA correlation - needs Libxc' /
+  DATA dft_full_descr(36) / 'TB09 Meta-GGA - needs Libxc' /
   ! SCAN
   DATA dft_full_descr(37) / 'SCAN Meta-GGA - needs Libxc.' /
   ! SCAN0

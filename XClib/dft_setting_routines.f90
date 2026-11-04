@@ -162,10 +162,10 @@ CONTAINS
       !
       SELECT CASE ( imeta )
       CASE ( 3 )
-        ! TB09: TB09 with LDA correlation Tran and Blaha, PRL 102, 226401 (2009)
+        ! TB09
         imeta  = 208
         imetac = 0
-        icorr  = 4                 ! PW LDA correlation
+        icorr  = 4  ! PW LDA correlation
         is_libxc(6) = .FALSE.
       CASE ( 5 )
         ! SCAN
