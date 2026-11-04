@@ -1412,7 +1412,8 @@ CONTAINS
           shortname = 'RSCAN'
        ELSEIF (imeta==497 .AND. imetac==498) THEN
           shortname = 'R2SCAN'
-       ELSEIF (imeta==208 .AND. imetac==0) THEN
+       ELSEIF (imeta==208 .AND. imetac==0 .AND. iexch==0 .AND. icorr==4 .AND. &
+               igcx==0 .AND. igcc==0 .AND. .NOT.is_libxc(2)) THEN
           shortname = 'TB09'
        ENDIF
     ENDIF
