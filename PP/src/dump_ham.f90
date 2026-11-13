@@ -80,7 +80,14 @@ SUBROUTINE dump_all ( dumpdir, dump_tests, dump_format )
   USE uspp,       ONLY : nkb, vkb, deeq, qq_at, okvan, ofsbeta
   USE uspp_param, ONLY : nh, nhm
   USE uspp_init,  ONLY : init_us_2
-  USE ions_base,  ONLY : nat, ityp, nsp => nsp
+  USE ions_base,  ONLY : nat, ityp, nsp => nsp, tau
+  USE gvecw,      ONLY : ecutwfc
+  USE cell_base,  ONLY : tpiba
+  USE gvect,      ONLY : mill
+  USE uspp,       ONLY : indv, nhtol, nhtolm
+  USE uspp_param, ONLY : lmaxkb, nbetam
+  USE beta_mod,   ONLY : interp_beta, init_tab_beta
+  USE mp_images,  ONLY : intra_image_comm
   USE wvfct,      ONLY : npwx, nbnd, current_k, et, g2kin
   USE noncollin_module, ONLY : noncolin, npol
   USE control_flags,    ONLY : gamma_only
@@ -97,7 +104,9 @@ SUBROUTINE dump_all ( dumpdir, dump_tests, dump_format )
   INTEGER, PARAMETER :: magic = 20251113
   COMPLEX(DP), ALLOCATABLE :: hpsi(:,:), spsi(:,:), hnl(:,:)
   REAL(DP), ALLOCATABLE :: h_diag(:,:), s_diag(:,:)
-  INTEGER :: ik, npw, iun1, iun2, ierr, i
+  INTEGER :: ik, npw, iun1, iun2, ierr, i, nt, iq, nqx_d, iun3
+  REAL(DP), PARAMETER :: dq_ = 0.01_DP     ! step of the table of beta_mod (private there)
+  REAL(DP), ALLOCATABLE :: tab(:,:,:), qgrid(:), vqs(:,:)
   !
   IF ( noncolin )   CALL errore( 'dump_ham', 'non-collinear calculations are not supported', 1 )
   IF ( gamma_only ) CALL errore( 'dump_ham', 'gamma_only calculations are not supported', 1 )
@@ -140,6 +149,45 @@ SUBROUTINE dump_all ( dumpdir, dump_tests, dump_format )
   CLOSE(iun1)
   !
   END IF
+  !
+  !
+  ! ---------------------------------------- data to rebuild vkb, igk, g2kin for arbitrary k-points (no symmetry)
+  ! tab(iq,nb,nt) = radial beta function of the projector nb of type nt at q=(iq-1)*dq divided by sqrt(omega),
+  ! obtained by sampling interp_beta (the table of beta_mod is private): interpolating it between the nodes
+  ! gives back QE's vkb. Valid for q up to sqrt(ecutwfc)+1 (a.u.).
+  ! The table of QE ends just beyond the largest |k+G| of the run, and interp_beta returns zero for the last three nodes
+  ! of any table: extend the table first (same radial integrals), so that every node needed is sampled correctly.
+  IF ( lmaxkb >= 0 ) CALL init_tab_beta( SQRT(ecutwfc)+1.5_DP, intra_image_comm, ierr )
+  nqx_d = INT( (SQRT(ecutwfc)+1.0_DP)/dq_ ) + 4
+  ALLOCATE( tab(nqx_d,nbetam,nsp), qgrid(nqx_d), vqs(nqx_d,nbetam) )
+  DO iq = 1, nqx_d
+     qgrid(iq) = (iq-1)*dq_
+  END DO
+  tab = 0.d0
+  IF ( lmaxkb >= 0 ) THEN
+     DO nt = 1, nsp
+        vqs = 0.d0
+        CALL interp_beta( nt, nqx_d, qgrid, omega, vqs )
+        tab(:,:,nt) = vqs
+     END DO
+  END IF
+  IF ( h5 ) THEN
+#if defined(__HDF5)
+     CALL dump_h5_write_setup( [ lmaxkb, nbetam, nqx_d ], [ ecutwfc, tpiba, dq_ ], tau(1:3,1:nat), mill(1:3,1:ngms), tab, &
+                               indv(1:nhm,1:nsp), nhtol(1:nhm,1:nsp), nhtolm(1:nhm,1:nsp) )
+#endif
+  ELSE
+     iun3 = 33
+     OPEN( UNIT=iun3, FILE=dumpdir//'/ham_setup.bin', FORM='unformatted', ACCESS='stream', STATUS='replace' )
+     WRITE(iun3) 20251114, lmaxkb, nbetam, nqx_d              ! magic, sizes
+     WRITE(iun3) ecutwfc, tpiba, dq_
+     WRITE(iun3) tau(1:3,1:nat)                               ! atomic positions, alat units
+     WRITE(iun3) mill(1:3,1:ngms)                             ! Miller indices of the G vectors (same order as nl)
+     WRITE(iun3) tab
+     WRITE(iun3) indv(1:nhm,1:nsp), nhtol(1:nhm,1:nsp), nhtolm(1:nhm,1:nsp)
+     CLOSE(iun3)
+  END IF
+  DEALLOCATE( tab, qgrid, vqs )
   !
   ! ------------------------------------------------------------- per k-point data
   iun2 = 32
