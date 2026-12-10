@@ -14,6 +14,7 @@ subroutine scale_sym_ops (nsym, s, ft, nr1, nr2, nr3, s_scaled, ftau)
   !    For use in real-space symmetrization routine "rotate_grud_point"
   !
   use kinds, only : dp
+  use symm_base, only : grid_sym_ok
   implicit none
   !
   integer, intent(in) :: nsym
@@ -35,19 +36,14 @@ subroutine scale_sym_ops (nsym, s, ft, nr1, nr2, nr3, s_scaled, ftau)
   !
   REAL(dp), PARAMETER :: eps2 = 1.0d-5
   REAL(dp) :: ft_(3)
-  integer :: isym, i, j, bad
+  integer :: isym, bad
   !
   bad = 0
   DO isym = 1, nsym
      !
      ! check if rotation sends the FFT grid into itself
      !
-     IF ( MOD( s(2,1,isym)*nr1, nr2) /= 0 .OR. &
-          MOD( s(3,1,isym)*nr1, nr3) /= 0 .OR. &
-          MOD( s(1,2,isym)*nr2, nr1) /= 0 .OR. &
-          MOD( s(3,2,isym)*nr2, nr3) /= 0 .OR. &
-          MOD( s(1,3,isym)*nr3, nr1) /= 0 .OR. &
-          MOD( s(2,3,isym)*nr3, nr2) /= 0 ) THEN
+     IF ( .NOT. grid_sym_ok( s(:,:,isym), nr1, nr2, nr3 ) ) THEN
         call infomsg('scale_sym_ops','found rotation not compatible with FFT grid')
         bad = bad + 1
      ENDIF

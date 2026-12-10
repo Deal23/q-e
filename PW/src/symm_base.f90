@@ -91,7 +91,7 @@ MODULE symm_base
   ! ... Exported routines
   !
   PUBLIC ::  find_sym, inverse_s, copy_sym, checkallsym, &
-             s_axis_to_cart, set_sym, set_sym_bl, check_grid_sym 
+             s_axis_to_cart, set_sym, set_sym_bl, check_grid_sym, grid_sym_ok
   PUBLIC ::  find_sym_ifc ! FIXME: should be merged with find_sym
   PUBLIC ::  remove_sym   ! FIXME: is this still useful?
   !
@@ -430,6 +430,10 @@ CONTAINS
        ENDIF
      ENDDO symm
      !
+     ! ... crystal axes mixed by a rotation must share the same fft_fact
+     !
+     CALL sym_fft_fact()
+     !
      ! ... check if inversion (I) is a symmetry.
      ! If so, it should be the (nsym/2+1)-th operation of the group
      !
@@ -442,6 +446,44 @@ CONTAINS
      RETURN
      !
    END SUBROUTINE find_sym
+   !
+   !
+   !-----------------------------------------------------------------------
+   SUBROUTINE sym_fft_fact()
+     !-----------------------------------------------------------------------
+     !! Use a common \(\text{fft_fact}\) for crystal axes mixed by a symmetry
+     !! operation. \(\texttt{grid_sym_ok}\) requires MOD(s(j,i)*nr_i, nr_j) = 0,
+     !! i.e. nr_i = nr_j when |s(j,i)| = 1: axes of equal length get equal nr
+     !! only if they share the same factor. Fractional translations may
+     !! otherwise require different factors (e.g. f=(1/4,-1/4,-1/2) in
+     !! body-centered I-42d).
+     !
+     IMPLICIT NONE
+     !
+     INTEGER :: isym, i, j, ff
+     LOGICAL :: changed
+     !
+     IF ( ALL( fft_fact(:) == fft_fact(1) ) ) RETURN
+     !
+     changed = .TRUE.
+     DO WHILE ( changed )
+        changed = .FALSE.
+        DO isym = 1, nsym
+           DO i = 1, 3
+              DO j = 1, 3
+                 IF ( i == j .OR. s(i,j,isym) == 0 ) CYCLE
+                 IF ( fft_fact(i) == fft_fact(j) ) CYCLE
+                 ff = mcm( fft_fact(i), fft_fact(j) )
+                 fft_fact(i) = ff
+                 fft_fact(j) = ff
+                 changed = .TRUE.
+                 IF ( ALL( fft_fact(:) == ff ) ) RETURN
+              ENDDO
+           ENDDO
+        ENDDO
+     ENDDO
+     !
+   END SUBROUTINE sym_fft_fact
    !
    !
    !-----------------------------------------------------------------------
@@ -1299,12 +1341,7 @@ CONTAINS
       compatible = .true.
       DO isym = 1, nsym
          !
-         bad = ( MOD( s(2,1,isym)*nr1, nr2) /= 0 .OR. &
-                 MOD( s(3,1,isym)*nr1, nr3) /= 0 .OR. &
-                 MOD( s(1,2,isym)*nr2, nr1) /= 0 .OR. &
-                 MOD( s(3,2,isym)*nr2, nr3) /= 0 .OR. &
-                 MOD( s(1,3,isym)*nr3, nr1) /= 0 .OR. &
-                 MOD( s(2,3,isym)*nr3, nr2) /= 0 ) 
+         bad = .NOT. grid_sym_ok( s(:,:,isym), nr1, nr2, nr3 )
          IF ( bad ) THEN
             WRITE( stdout, '(5x,"warning: symmetry operation # ",i2, &
                  &         " not compatible with FFT grid. ")') isym
@@ -1315,6 +1352,28 @@ CONTAINS
       ENDDO
       !
     END FUNCTION check_grid_sym
+    !
+    !-----------------------------------------------------------------------
+    LOGICAL FUNCTION grid_sym_ok( sr, nr1, nr2, nr3 )
+      !---------------------------------------------------------------------
+      !! True if rotation sr (crystal axis) maps the FFT grid onto itself:
+      !! MOD(sr(j,i)*nr_i, nr_j) = 0 for all i /= j.
+      !
+      IMPLICIT NONE
+      !
+      INTEGER, INTENT(IN) :: sr(3,3), nr1, nr2, nr3
+      INTEGER :: nr(3), i, j
+      !
+      nr = (/ nr1, nr2, nr3 /)
+      grid_sym_ok = .TRUE.
+      DO i = 1, 3
+         DO j = 1, 3
+            IF ( i == j ) CYCLE
+            IF ( MOD( sr(j,i)*nr(i), nr(j) ) /= 0 ) grid_sym_ok = .FALSE.
+         ENDDO
+      ENDDO
+      !
+    END FUNCTION grid_sym_ok
     !
     !-----------------------------------------------------------------------
     SUBROUTINE remove_sym( nr1, nr2, nr3 )
@@ -1340,12 +1399,7 @@ CONTAINS
          !
          ! check that the grid is compatible with the S rotation
          !
-         IF ( MOD( s(2,1,isym)*nr1, nr2) /= 0 .OR. &
-              MOD( s(3,1,isym)*nr1, nr3) /= 0 .OR. &
-              MOD( s(1,2,isym)*nr2, nr1) /= 0 .OR. &
-              MOD( s(3,2,isym)*nr2, nr3) /= 0 .OR. &
-              MOD( s(1,3,isym)*nr3, nr1) /= 0 .OR. &
-              MOD( s(2,3,isym)*nr3, nr2) /= 0 ) THEN
+         IF ( .NOT. grid_sym_ok( s(:,:,isym), nr1, nr2, nr3 ) ) THEN
             sym(isym) = .FALSE.
             WRITE( stdout, '(5x,"warning: symmetry operation # ",i2, &
                  &         " not compatible with FFT grid. ")') isym
