@@ -406,7 +406,7 @@ SUBROUTINE electrons_scf ( printout, exxen )
                                    elondon, edftd3, ef_up, ef_dw, exdm, ef, &
                                    egrand, vsol, esol, esic, esci
   USE scf,                  ONLY : scf_type, scf_type_COPY, bcast_scf_type,&
-                                   create_scf_type, destroy_scf_type, &
+                                   bcast_scf_u, create_scf_type, destroy_scf_type, &
                                    scf_ns_copy, rho, rho_core, rhog_core, tau_core, &
                                    v, vltot, vrs, kedtau, vnew
   USE mix,                  ONLY : open_mix_file, close_mix_file, mix_rho
@@ -803,29 +803,14 @@ SUBROUTINE electrons_scf ( printout, exxen )
         ! ... Results are broadcast from pool 0 to others to prevent trouble
         ! ... on machines unable to yield the same results for the same 
         ! ... calculations on the same data, performed on different procs
+        ! ... For DFT+U, the ns* are also broadcast inside each pool
+        ! ... to ensure consistency on all processors of all pools
         !
-        IF ( lda_plus_u )  THEN
-           ! ... For DFT+U, ns and ns_nc are also broadcast inside each pool
-           ! ... to ensure consistency on all processors of all pools
-           IF (ALLOCATED(rhoin%ns)) CALL mp_bcast( rhoin%ns, root_pool, intra_pool_comm )
-           IF (ALLOCATED(rhoin%nsb) ) CALL mp_bcast ( rhoin%nsb, root_pool, inter_pool_comm)
-           IF (ALLOCATED(rhoin%ns_nc)) CALL mp_bcast( rhoin%ns_nc, root_pool, intra_pool_comm )
-           IF (ALLOCATED(rhoin%nsg) ) CALL mp_bcast ( rhoin%nsg, root_pool, inter_pool_comm)
-        ENDIF
-        !
+        CALL bcast_scf_u( rhoin, root_pool, intra_pool_comm )
         CALL bcast_scf_type( rhoin, root_pool, inter_pool_comm )
         CALL mp_bcast( dr2, root_pool, inter_pool_comm )
         CALL mp_bcast( conv_elec, root_pool, inter_pool_comm )
         !
-#if defined (__OSCDFT)
-        ! ... For OSCDFT type 2, broadcast the constraint
-        ! ... matrix and convergence flag that were updated in mix_rho
-        IF (use_oscdft .AND. (oscdft_ctx%inp%oscdft_type==2)) THEN
-           IF (ALLOCATED(oscdft_ctx%constraint)) &
-              CALL mp_bcast( oscdft_ctx%constraint, root_pool, inter_pool_comm )
-           CALL mp_bcast( oscdft_ctx%conv, root_pool, inter_pool_comm )
-        ENDIF
-#endif
         !
         IF (.NOT. scf_must_converge .AND. idum == niter) conv_elec = .TRUE.
         !
