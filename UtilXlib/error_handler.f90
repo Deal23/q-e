@@ -16,10 +16,9 @@ SUBROUTINE errore( calling_routine, message, ierr )
   !
   ! ...          **** Important note for parallel execution ***
   !
-  ! ... in parallel execution unit 6 is written only by the first node;
-  ! ... all other nodes have unit 6 redirected to nothing (/dev/null).
-  ! ... We write to the "*" unit instead, that appears on all nodes.
-  ! ... Effective but annoying!
+  ! ... This routine must be called by ALL processes when an error arises,
+  ! ... so before calling it, any quantity to be checked for errors
+  ! ... must be broadcast if needed and must be the same on all processors
   !
   USE util_param
 #if defined(__PTRACE) && defined(__INTEL_COMPILER)
@@ -38,16 +37,16 @@ SUBROUTINE errore( calling_routine, message, ierr )
   !
   IF( ierr <= 0 ) RETURN
   !
-  ! ... the error message is written on the "*" unit
+  ! ... the error message is written to the standard output
   !
   WRITE( cerr, FMT = '(I6)' ) ierr
-  WRITE( UNIT = *, FMT = '(/,1X,78("%"))' )
-  WRITE( UNIT = *, FMT = '(5X,"Error in routine ",A," (",A,"):")' ) &
+  WRITE( UNIT = stdout, FMT = '(/,1X,78("%"))' )
+  WRITE( UNIT = stdout, FMT = '(5X,"Error in routine ",A," (",A,"):")' ) &
         TRIM(calling_routine), TRIM(ADJUSTL(cerr))
-  WRITE( UNIT = *, FMT = '(5X,A)' ) TRIM(message)
-  WRITE( UNIT = *, FMT = '(1X,78("%"),/)' )
+  WRITE( UNIT = stdout, FMT = '(5X,A)' ) TRIM(message)
+  WRITE( UNIT = stdout, FMT = '(1X,78("%"),/)' )
   !
-  WRITE( *, '("     stopping ...")' )
+  WRITE( stdout '("     stopping ...")' )
   !
   FLUSH( stdout )
   !
@@ -67,20 +66,22 @@ SUBROUTINE errore( calling_routine, message, ierr )
   !  .. do not flush the open streams
   !  .. added by C.C.
   !
-  OPEN( NEWUNIT = crashunit, FILE = crash_file, &
-        POSITION = 'APPEND', STATUS = 'UNKNOWN' )
-  !
-  WRITE( UNIT = crashunit, FMT = '(/,1X,78("%"))' )
 #if defined(__MPI)
   mpime = mp_rank(MPI_COMM_WORLD)
-  WRITE( UNIT = crashunit, FMT = '(5X,"task #",I10)' ) mpime
+#else
+  mpime = 0
 #endif
-  WRITE( UNIT = crashunit, &
-         FMT = '(5X,"from ",A," : error #",I10)' ) TRIM(calling_routine), ierr
-  WRITE( UNIT = crashunit, FMT = '(5X,A)' ) TRIM(message)
-  WRITE( UNIT = crashunit, FMT = '(1X,78("%"),/)' )
   !
-  CLOSE( UNIT = crashunit )
+  IF ( mpime == 0 ) THEN
+     OPEN( NEWUNIT = crashunit, FILE = crash_file, STATUS = 'UNKNOWN' )
+     WRITE( UNIT = crashunit, FMT = '(/,1X,78("%"))' )
+     WRITE( UNIT = crashunit, FMT = '(5X,"task #",I10)' ) mpime
+     WRITE( UNIT = crashunit, &
+         FMT = '(5X,"from ",A," : error #",I10)' ) TRIM(calling_routine), ierr
+     WRITE( UNIT = crashunit, FMT = '(5X,A)' ) TRIM(message)
+     WRITE( UNIT = crashunit, FMT = '(1X,78("%"),/)' )
+     CLOSE( UNIT = crashunit )
+  END IF
   !
 #if defined(__MPI)
   ! ... try to exit in a smooth way
