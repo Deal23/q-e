@@ -46,7 +46,7 @@ SUBROUTINE errore( calling_routine, message, ierr )
   WRITE( UNIT = stdout, FMT = '(5X,A)' ) TRIM(message)
   WRITE( UNIT = stdout, FMT = '(1X,78("%"),/)' )
   !
-  WRITE( stdout '("     stopping ...")' )
+  WRITE( stdout, '("     stopping ...")' )
   !
   FLUSH( stdout )
   !
