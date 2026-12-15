@@ -95,7 +95,7 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
   !
   !    We start by computing the contribution the local potential.
   !
-  !$acc data create(dvlocin(1:nnr),aux2(1:nnr)) copyout(dvpsi) present( igk_k ) deviceptr(nl_d)
+  !$acc data create(dvlocin(1:nnr),aux2(1:nnr)) copyout(dvpsi) present(evc,igk_k) deviceptr(nl_d)
   !
   !$acc kernels present(dvlocin, dvpsi)
   dvlocin(:) = (0.d0, 0.d0)
@@ -123,8 +123,6 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
    !$acc end host_data
   ENDIF
   ! Now we compute dV_loc/dtau * psi in real space
-  !
-  !$acc update device(evc)
   !
   do ibnd = 1, nbnd
      do ip=1,npol

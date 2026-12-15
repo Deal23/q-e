@@ -24,6 +24,13 @@ MODULE scf
   USE paw_variables,   ONLY : okpaw
   USE uspp_param,      ONLY : nhm
   USE control_flags,   ONLY : lxdm, sic
+  USE mp,              ONLY : mp_bcast
+#if defined (__OSCDFT)
+  USE plugin_flags,         ONLY : use_oscdft
+  USE oscdft_base,          ONLY : oscdft_ctx
+#endif
+  !
+  IMPLICIT NONE
   !
   SAVE
   !
@@ -111,8 +118,6 @@ CONTAINS
    !! Creates an \(\text{scf_type}\) object by allocating all the 
    !! different terms.
    !
-   IMPLICIT NONE
-   !
    TYPE(scf_type) :: rho
    !! the object to create
    LOGICAL, INTENT(IN), OPTIONAL :: do_not_allocate_becsum ! PAW hack
@@ -167,8 +172,6 @@ CONTAINS
    !---------------------------------------------------
    !! Deallocates an scf_type object
    !
-   IMPLICIT NONE
-   !
    TYPE(scf_type) :: rho
    !! the object to deallocate
    !
@@ -192,10 +195,6 @@ CONTAINS
  SUBROUTINE scf_type_COPY( X, Y )
   !----------------------------------------------------------------------------
   !! Works like DCOPY for \(\text{scf_type}\) copy variables: \(Y = X\).
-  !
-  USE kinds,  ONLY : DP
-  !
-  IMPLICIT NONE
   !
   TYPE(scf_type), INTENT(IN)    :: X
   TYPE(scf_type), INTENT(INOUT) :: Y
@@ -226,7 +225,6 @@ CONTAINS
   !-----------------------------------------------------------------------
   !! Copy Hubbard ns from rho1 into rho2
   !
-  IMPLICIT NONE
   TYPE(scf_type), INTENT(IN)    :: rho1
   TYPE(scf_type), INTENT(INOUT) :: rho2
   !  
@@ -242,10 +240,6 @@ SUBROUTINE bcast_scf_type( rho, root, comm )
   !! Broadcast all mixed quantities from first pool to all others.
   !! Needed to prevent divergencies in k-point parallelization.
   !
-  USE mp,   ONLY : mp_bcast
-  !
-  IMPLICIT NONE
-  !
   TYPE(scf_type), INTENT(INOUT) :: rho
   INTEGER, INTENT(IN) :: root, comm
   !
@@ -255,25 +249,41 @@ SUBROUTINE bcast_scf_type( rho, root, comm )
      CALL mp_bcast( rho%kin_g, root, comm )
      CALL mp_bcast( rho%kin_r, root, comm )
   END IF
-  IF (lda_plus_u_co)  CALL mp_bcast( rho%ns,    root, comm )
-  IF (lda_plus_u_cob) CALL mp_bcast( rho%nsb,   root, comm )
-  IF (lda_plus_u_nc)  CALL mp_bcast( rho%ns_nc, root, comm )
-  IF (lda_plus_u_v)   CALL mp_bcast( rho%nsg,   root, comm )
-  IF (okpaw)          CALL mp_bcast( rho%bec,   root, comm )
+  !
+  CALL bcast_scf_u ( rho, root, comm )
+  !
+  IF (okpaw) CALL mp_bcast( rho%bec,   root, comm )
   IF (sic) THEN
      CALL mp_bcast ( rho%pol_r, root, comm )
      CALL mp_bcast ( rho%pol_g, root, comm )
   END IF
+#if defined (__OSCDFT)
+  IF (use_oscdft .AND. (oscdft_ctx%inp%oscdft_type==2)) THEN
+     IF (ALLOCATED(oscdft_ctx%constraint)) &
+          CALL mp_bcast( oscdft_ctx%constraint, root, comm )
+     CALL mp_bcast( oscdft_ctx%conv, root, comm )
+  ENDIF
+#endif
   !
 END SUBROUTINE bcast_scf_type
 !
+!-------------------------------------------------------------------------------
+SUBROUTINE bcast_scf_u( rho, root, comm )
+  !----------------------------------------------------------------------------
+  TYPE(scf_type), INTENT(INOUT) :: rho
+  INTEGER, INTENT(IN) :: root, comm
+  !
+  IF ( lda_plus_u_co ) CALL mp_bcast( rho%ns,    root, comm )
+  IF ( lda_plus_u_cob) CALL mp_bcast( rho%nsb,   root, comm )
+  IF ( lda_plus_u_nc ) CALL mp_bcast( rho%ns_nc, root, comm )
+  IF ( lda_plus_u_v  ) CALL mp_bcast( rho%nsg,   root, comm )
+  !
+END SUBROUTINE bcast_scf_u        !
 !---------------------------------------------------------------------------
 SUBROUTINE rhoz_or_updw( rho, sp, dir )
   !--------------------------------------------------------------------------
   !! Converts rho(up,dw) into rho(up+dw,up-dw) if dir='->rhoz' and
   !! vice versa if dir='->updw'.
-  !
-  IMPLICIT NONE
   !
   TYPE(scf_type), INTENT(INOUT) :: rho
   !! the charge density

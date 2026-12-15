@@ -55,7 +55,7 @@ orthogonalize_omega.o \
 setup_nscf.o \
 set_dbecsum_nc.o \
 set_int3_nc.o \
-set_kplusq_nc.o \
+set_kplusq.o \
 smallgq.o \
 lr_sm1_psi.o \
 lr_addusddens.o \
