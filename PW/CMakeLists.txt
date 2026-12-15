@@ -197,7 +197,6 @@ set(src_pw
    src/loc_scdm_k.f90 
    src/scf_mod.f90 
    src/scissor.f90
-   src/set_kplusq.f90 
    src/set_kup_and_kdw.f90 
    src/set_occupations.f90 
    src/set_rhoc.f90 
