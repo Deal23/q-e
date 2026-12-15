@@ -54,7 +54,10 @@ subroutine zstar_eu
      npw = ngk(ikk)
      npwq = npw
      weight = wk (ikk)
-     if (nksq > 1 .OR. (noncolin .AND. domag)) call get_buffer (evc, lrwfc, iuwfc, ikk)
+     if (nksq > 1 .OR. (noncolin .AND. domag)) then
+        call get_buffer (evc, lrwfc, iuwfc, ikk)
+        !$acc update device(evc)
+     end if
      call init_us_2 (npw, igk_k(1,ikk), xk (1, ikk), vkb)
      imode0 = 0
      do irr = 1, nirr
