@@ -96,6 +96,11 @@ libpp.a : $(PPOBJS)
 pp_example.x: pp_example.o $(MODULES)
 	$(LD) $(LDFLAGS) -o $@ pp_example.o libpp.a $(MODULES) $(QELIBS) 
 
+dump_ham.o: qe_dump_h5.o
+
+dump_ham.x: dump_ham.o qe_dump_h5.o libpp.a $(MODULES)
+	$(LD) $(LDFLAGS) -o $@ dump_ham.o qe_dump_h5.o libpp.a $(MODULES) $(QELIBS)
+
 open_grid.x : open_grid.o libpp.a $(MODULES) 
 	$(LD) $(LDFLAGS) -o $@ \
 		open_grid.o libpp.a $(MODULES) $(QELIBS)

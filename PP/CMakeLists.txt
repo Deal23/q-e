@@ -141,6 +141,22 @@ target_link_libraries(qe_pp_dos_exe
         qe_modules)
 
 ###########################################################
+# dump_ham.x
+###########################################################
+set(src_dump_ham_x src/qe_dump_h5.f90 src/dump_ham.f90)
+qe_add_executable(qe_pp_dump_ham_exe ${src_dump_ham_x})
+set_target_properties(qe_pp_dump_ham_exe PROPERTIES OUTPUT_NAME dump_ham.x)
+target_link_libraries(qe_pp_dump_ham_exe
+    PRIVATE
+        qe_pw
+        qe_fftx
+        qe_modules
+        qe_pp
+        qe_upflib
+        qe_xclib
+        qe_hdf5_fortran)
+
+###########################################################
 # pawplot.x
 ###########################################################
 set(src_pawplot_x src/pawplot.f90)
@@ -609,6 +625,7 @@ set(PP_EXE_TARGETS
     qe_pp_average_exe
     qe_pp_bands_exe
     qe_pp_dos_exe
+    qe_pp_dump_ham_exe
     qe_pp_pawplot_exe
     qe_pp_planavg_exe
     qe_pp_plotband_exe
