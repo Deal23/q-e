@@ -75,7 +75,7 @@ MODULE w90_interpolate
       CALL w90_wan_Rr_get_buffer(iR, wan_Rr)
       !
       kdotR = tpi * SUM(xkp * R)
-      fac = CMPLX(COS(kdotR), SIN(kdotR))
+      fac = CMPLX(COS(kdotR), SIN(kdotR), KIND=DP)
       !
       evc_kp_r = evc_kp_r + fac * wan_Rr
       !
