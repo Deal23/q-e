@@ -257,7 +257,7 @@ CONTAINS
     cfile = TRIM(ffile)//C_NULL_CHAR
     !
     cierr = cget_md5(cfile, cmd5)
-g   !
+    !
     DO i = 1,md5_length
        fmd5(i:i) = cmd5(i:i)
     ENDDO
