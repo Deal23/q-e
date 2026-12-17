@@ -29,8 +29,8 @@ SUBROUTINE compute_vsgga( rhoout, grho, vsgga )
   REAL(DP), ALLOCATABLE :: vaux(:,:)
   !
   LOGICAL  :: igcc_is_lyp
-  REAL(DP), DIMENSION(dfftp%nnr) :: sx, sc, v2cud
-  REAL(DP), DIMENSION(dfftp%nnr,2) :: v1x, v2x, v1c, v2c
+  REAL(DP), ALLOCATABLE :: sx(:), sc(:), v2cud(:)
+  REAL(DP), ALLOCATABLE :: v1x(:,:), v2x(:,:), v1c(:,:), v2c(:,:)
   REAL(DP) :: gr(2)
   !
   REAL(DP), PARAMETER :: vanishing_charge = 1.D-6, vanishing_mag = 1.D-12
@@ -46,6 +46,10 @@ SUBROUTINE compute_vsgga( rhoout, grho, vsgga )
   !
   igcc_is_lyp = ( xclib_get_id('GGA','CORR')==3 .AND. .NOT.xclib_dft_is_libxc('GGA','CORR') )
   !
+  ! ... heap allocation: automatic arrays of size nnr overflow the default
+  ! ... stack on large FFT grids
+  ALLOCATE( sx(dfftp%nnr), sc(dfftp%nnr), v2cud(dfftp%nnr) )
+  ALLOCATE( v1x(dfftp%nnr,2), v2x(dfftp%nnr,2), v1c(dfftp%nnr,2), v2c(dfftp%nnr,2) )
   ALLOCATE( h(3,dfftp%nnr,nspin_gga)  )
   ALLOCATE( vaux(dfftp%nnr,nspin_gga) )
   !
@@ -100,6 +104,8 @@ SUBROUTINE compute_vsgga( rhoout, grho, vsgga )
   !
   DEALLOCATE( dh, h )
   DEALLOCATE( vaux )
+  DEALLOCATE( sx, sc, v2cud )
+  DEALLOCATE( v1x, v2x, v1c, v2c )
   !
   !$acc end data
   !$acc end data
