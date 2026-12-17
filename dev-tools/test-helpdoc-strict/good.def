@@ -19,6 +19,15 @@ input_description -distribution {Quantum ESPRESSO} -package TEST -program test.x
             info { lattice parameter }
         }
 
+        var w_freq -type COMPLEX {
+            # COMPLEX is dimensionful like REAL: the dimensionality/units
+            # hold for both the real and the imaginary part.
+            default { (0.d0, 0.d0) }
+            dimensionality { energy }
+            units { eV }
+            info { complex frequency }
+        }
+
         var nbnd -type INTEGER {
             default -kind computed { from_pseudo }
             info { number of electronic states }
