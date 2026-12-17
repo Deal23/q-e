@@ -76,7 +76,7 @@ char *readFile( FILE *file )
 }
 
 
-void get_md5(const char *file, char *md5, int err)
+int get_md5(const char *file, char *md5)
 {
  
      FILE *fp;
@@ -86,23 +86,20 @@ void get_md5(const char *file, char *md5, int err)
      md5_byte_t digest[16];
      
      if(file==NULL) { 
-        strcpy(md5,"Not computed, file name is empty\n");
-	err = 1;
-        return;
+        strcpy(md5,"Not computed-file name is empty\n");
+        return 1;
      }
 
      fp=fopen(file,"rb");
      if(fp==NULL) {
-        strcpy(md5,"Not computed, couldn't open file\n");
-	err = 2;
-	return;
+        strcpy(md5,"Not computed-couldn't open file\n");
+	return 2;
      }
 
      data=readFile(fp);
      if(data==NULL) {
-        strcpy(md5,"Not computed, file is empty     \n");
-	err = 3;
-	return;
+        strcpy(md5,"Not computed-file is empty     \n");
+	return 3;
      }
 
      md5_init(&state);
@@ -110,12 +107,11 @@ void get_md5(const char *file, char *md5, int err)
      md5_finish(&state,digest);
 
      for(i=0;i<16;i++){
-	   snprintf(md5+i*2,sizeof(md5),"%02x",digest[i]);
+	   snprintf(md5+i*2,3,"%02x",digest[i]);
      }
      fclose(fp);
 
      free(data);
-     err = 0;
-     return;
+     return 0; 
 }
 
