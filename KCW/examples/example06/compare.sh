@@ -106,8 +106,8 @@ check=1
 for i in `seq 1 8`; do 
 # printf "$i "
  ii=`echo $i*6 | bc`
- grep "KI  " results/SPIN_UP/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs > pp
- grep "KI  " reference/SPIN_UP/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs >> pp
+ grep "^ *KI  " results/SPIN_UP/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs > pp
+ grep "^ *KI  " reference/SPIN_UP/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs >> pp
  for j in `seq $nstart 42`; do 
   col=$j
   eig=`head -1 pp | awk -v col=$col '{print $col}'`
@@ -180,8 +180,8 @@ check=1
 for i in `seq 1 8`; do
 # printf "$i "
  ii=`echo $i*6 | bc`
- grep "KI  " results/SPIN_DOWN/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs > pp
- grep "KI  " reference/SPIN_DOWN/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs >> pp
+ grep "^ *KI  " results/SPIN_DOWN/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs > pp
+ grep "^ *KI  " reference/SPIN_DOWN/cri3.kcw-ham.out | head -$ii | tail -6 | sed -e "s/KI//" | xargs >> pp
  for j in `seq $nstart 42`; do
   col=$j
   eig=`head -1 pp | awk -v col=$col '{print $col}'`

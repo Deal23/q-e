@@ -27,6 +27,7 @@ SUBROUTINE koopmans_ham ()
   USE noncollin_module,      ONLY : npol, nspin_lsda, nspin_gga, nspin_mag
   USE mp,                    ONLY : mp_sum, mp_max, mp_min
   USE mp_pools,              ONLY : inter_pool_comm
+  USE mp_bands,              ONLY : intra_bgrp_comm
   !
   IMPLICIT NONE
   !
@@ -59,6 +60,15 @@ SUBROUTINE koopmans_ham ()
   REAL(DP) :: ehomo, elumo
   REAL(DP) :: ehomo_ks, elumo_ks
   INTEGER  :: lrwannfc
+  !
+  ! ... pKI: first-order perturbative KI on the KS states of the NSCF calculation
+  ! eps_i^pKI = eps_i^KS + Re <phi_i| \Delta H_KI |phi_i>, with
+  ! \Delta H_KI = \sum_nm |w_n> \Delta H_nm <w_m|  (i = 1, ..., nbnd_ks)
+  INTEGER :: nbnd_ks
+  !! the number of KS bands from the NSCF calculation (nbnd is reset to num_wann below)
+  REAL(DP), ALLOCATABLE :: et_pert_eff(:,:)
+  REAL(DP), ALLOCATABLE :: dh_pert(:)
+  REAL(DP) :: ehomo_pert, elumo_pert
   !
   !
   IF (on_site_only) WRITE(stdout, '(/,5X, "INFO: Skipping off-diag: only R=0 and i=j")') 
@@ -99,6 +109,14 @@ SUBROUTINE koopmans_ham ()
   ALLOCATE ( et_ks_eff(num_wann, nkstot_eff) )
   et_eff = 0.D0
   et_ks_eff = 0.D0
+  !
+  ! pKI eigenvalues for all the NSCF KS bands (same pool logic as et_eff)
+  nbnd_ks = nbnd
+  ALLOCATE ( et_pert_eff(nbnd_ks, nkstot_eff) )
+  ALLOCATE ( dh_pert(nbnd_ks) )
+  et_pert_eff = 0.D0
+  ehomo_pert=-1D+6
+  elumo_pert=+1D+6
   !
   DO ik = 1, nks
     !
@@ -145,6 +163,15 @@ SUBROUTINE koopmans_ham ()
       ENDDO
     ENDDO
 
+    !
+    ! pKI: diagonal of \Delta H_KI on the NSCF KS states. Must be done here, before
+    ! the KS wfcs in iuwfc are overwritten with the KI ones (see save_buffer below)
+    CALL pki_diag ( ik, deltaH, dh_pert )
+    DO i = 1, nbnd_ks
+      et_pert_eff(i,ik_eff) = et(i,ik) + dh_pert(i)
+    ENDDO
+    ehomo_pert = MAX ( ehomo_pert, et_pert_eff(num_wann_occ,ik_eff) )
+    IF (nbnd_ks > num_wann_occ) elumo_pert = MIN ( elumo_pert, et_pert_eff(num_wann_occ+1,ik_eff) )
     !
     ! Add to the KS Hamiltonian
     Hamlt(ik_eff,:,:) = Hamlt(ik_eff,:,:) + deltaH(:,:)
@@ -211,6 +238,9 @@ SUBROUTINE koopmans_ham ()
   CALL mp_max ( ehomo, inter_pool_comm )
   CALL mp_min ( elumo_ks, inter_pool_comm )
   CALL mp_min ( elumo, inter_pool_comm )
+  CALL mp_sum ( et_pert_eff, inter_pool_comm )
+  CALL mp_max ( ehomo_pert, inter_pool_comm )
+  CALL mp_min ( elumo_pert, inter_pool_comm )
   !
   ! ... The per-k "KS"/"KI" report, now that every process holds the full,
   ! gathered table: print once, in k-point order, from ionode only (x_q is
@@ -221,10 +251,12 @@ SUBROUTINE koopmans_ham ()
       WRITE( stdout, 9020 ) ( x_q(i,ik_eff), i = 1, 3 )
       WRITE( stdout, '(10x, "KS  ",8F11.4)' ) (et_ks_eff(iwann,ik_eff)*rytoev, iwann=1,num_wann)
       WRITE( stdout, '(10x, "KI  ",8F11.4)' ) (et_eff(iwann,ik_eff)*rytoev, iwann=1,num_wann)
+      WRITE( stdout, '(10x, "pKI ",8F11.4)' ) (et_pert_eff(i,ik_eff)*rytoev, i=1,nbnd_ks)
     ENDDO
   ENDIF
   DEALLOCATE ( et_eff )
   DEALLOCATE ( et_ks_eff )
+  DEALLOCATE ( et_pert_eff, dh_pert )
   !
   IF ( elumo < 1d+6) THEN
      WRITE( stdout, 9042 ) ehomo_ks*rytoev, elumo_ks*rytoev
@@ -232,6 +264,11 @@ SUBROUTINE koopmans_ham ()
   ELSE
      WRITE( stdout, 9043 ) ehomo_ks*rytoev
      WRITE( stdout, 9045 ) ehomo*rytoev
+  END IF
+  IF ( elumo_pert < 1d+6) THEN
+     WRITE( stdout, 9046 ) ehomo_pert*rytoev, elumo_pert*rytoev
+  ELSE
+     WRITE( stdout, 9047 ) ehomo_pert*rytoev
   END IF
   !
   ! For an isolated molecule the full Hamiltonian is also available
@@ -243,6 +280,8 @@ SUBROUTINE koopmans_ham ()
 9042 FORMAT(/,8x, 'KS       highest occupied, lowest unoccupied level (ev): ',2F10.4 )
 9045 FORMAT(  8x, 'KI[2nd]  highest occupied level (ev): ',F10.4 )
 9044 FORMAT(  8x, 'KI[2nd]  highest occupied, lowest unoccupied level (ev): ',2F10.4 )
+9047 FORMAT(  8x, 'pKI[2nd] highest occupied level (ev): ',F10.4 )
+9046 FORMAT(  8x, 'pKI[2nd] highest occupied, lowest unoccupied level (ev): ',2F10.4 )
 9020 FORMAT(/'          k =',3F7.4,'     band energies (ev):'/ )
   !
   RETURN
@@ -804,5 +843,47 @@ SUBROUTINE koopmans_ham ()
     RETURN 
     !
   END subroutine 
+  !
+  !----------------------------------------------------------------
+  SUBROUTINE pki_diag ( ik, deltaH, dh_pert )
+    !----------------------------------------------------------------
+    !
+    ! First-order (perturbative) KI correction to the NSCF KS states at the
+    ! LOCAL (pool) k-point ik:
+    !   dh_pert(i) = Re <phi_i| \Delta H_KI |phi_i> = Re \sum_nm O_in \Delta H_nm O*_im
+    ! with O_in = <phi_i|w_n>. If the Wannier functions are the KS states
+    ! (kcw_at_ks), this reduces to Re \Delta H_ii.
+    !
+    IMPLICIT NONE
+    !
+    INTEGER, INTENT(IN)      :: ik
+    COMPLEX(DP), INTENT(IN)  :: deltaH(num_wann,num_wann)
+    REAL(DP), INTENT(OUT)    :: dh_pert(nbnd_ks)
+    !
+    COMPLEX(DP), ALLOCATABLE :: evc_ks(:,:), ovl(:,:), aux(:,:)
+    INTEGER :: ib
+    !
+    ALLOCATE ( evc_ks(npwx*npol,nbnd_ks), ovl(nbnd_ks,num_wann), aux(nbnd_ks,num_wann) )
+    !
+    ! KS states of the NSCF calculation and Wannier functions at this k (LOCAL ik)
+    CALL get_buffer ( evc_ks, nbnd_ks*npwx*npol, iuwfc, ik )
+    CALL get_buffer ( evc0, num_wann*npwx*npol, iuwfc_wann, ik )
+    !
+    ! O_in = <phi_i|w_n>
+    CALL ZGEMM( 'C', 'N', nbnd_ks, num_wann, npwx*npol, ONE, evc_ks, npwx*npol, &
+                evc0, npwx*npol, ZERO, ovl, nbnd_ks )
+    CALL mp_sum ( ovl, intra_bgrp_comm )
+    !
+    ! aux = O \Delta H
+    CALL ZGEMM( 'N', 'N', nbnd_ks, num_wann, num_wann, ONE, ovl, nbnd_ks, &
+                deltaH, num_wann, ZERO, aux, nbnd_ks )
+    !
+    DO ib = 1, nbnd_ks
+      dh_pert(ib) = DBLE( SUM( aux(ib,:) * CONJG(ovl(ib,:)) ) )
+    ENDDO
+    !
+    DEALLOCATE ( evc_ks, ovl, aux )
+    !
+  END SUBROUTINE pki_diag
   ! 
 END SUBROUTINE koopmans_ham

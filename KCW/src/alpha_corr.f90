@@ -177,7 +177,6 @@ SUBROUTINE alpha_corr ( iwann, delta)
         CALL get_buffer (rhowann, lrrho, iurho_wann, iq)
         rhor(:,:) = rhowann(:,iwann,:)
         !
-        print*,'alpha_corr iq, nrho=',iq, nrho
         DO ip=1,nrho
           aux(:) = rhor(:,ip)/omega
           CALL fwfft ('Rho', aux, dffts)  ! NsC: Dense or smooth grid?? I think smooth is the right one. 

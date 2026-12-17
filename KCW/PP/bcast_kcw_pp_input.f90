@@ -31,6 +31,8 @@ subroutine bcast_kcw_pp_input ( )
   !
   call mp_bcast ( seedname,            ionode_id, intra_image_comm )
   call mp_bcast ( num_wann,            ionode_id, intra_image_comm )
+  call mp_bcast ( num_wann_occ,        ionode_id, intra_image_comm )
+  call mp_bcast ( num_wann_emp,        ionode_id, intra_image_comm )
   call mp_bcast ( kcw_iverbosity,      ionode_id, intra_image_comm )
   call mp_bcast ( mp1,                 ionode_id, intra_image_comm )
   call mp_bcast ( mp2,                 ionode_id, intra_image_comm )

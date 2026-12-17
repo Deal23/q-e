@@ -87,8 +87,8 @@ echo
 #check=1
 #
 #for i in `seq 1 8`; do 
-# grep "KI  " results/GaAs.kcw-ham.out | head -$i | tail -1 > pp
-# grep "KI  " reference/GaAs.kcw-ham.out | head -$i | tail -1 >> pp
+# grep "^ *KI  " results/GaAs.kcw-ham.out | head -$i | tail -1 > pp
+# grep "^ *KI  " reference/GaAs.kcw-ham.out | head -$i | tail -1 >> pp
 # for j in `seq 1 8`; do 
 #  col=`echo $j+1 | bc`
 #  eig=`head -1 pp | awk -v col=$col '{print $col}'`

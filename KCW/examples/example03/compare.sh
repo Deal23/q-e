@@ -78,8 +78,8 @@ if (( $check )); then echo -e "  ${GREEN}WANNIER       OK!${NC}"; fi
 check=1
 
 for i in `seq 1 8`; do 
- grep "KI  " results/Si.kcw-ham.out | head -$i | tail -1 > pp
- grep "KI  " reference/Si.kcw-ham.out | head -$i | tail -1 >> pp
+ grep "^ *KI  " results/Si.kcw-ham.out | head -$i | tail -1 > pp
+ grep "^ *KI  " reference/Si.kcw-ham.out | head -$i | tail -1 >> pp
  for j in `seq 1 8`; do 
   col=`echo $j+1 | bc`
   eig=`head -1 pp | awk -v col=$col '{print $col}'`
