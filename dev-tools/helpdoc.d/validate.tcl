@@ -584,18 +584,20 @@ proc ::helpdoc::validateVarEntry_ {node} {
 	}
     }
 
-    # rule 1: <dimensionality> is REAL-only -- required for a REAL entry,
-    # forbidden for a non-REAL one, skipped when the type is undetermined.
+    # rule 1: <dimensionality> is for REAL and COMPLEX entries -- required
+    # for those, forbidden for INTEGER/LOGICAL/CHARACTER, skipped when the
+    # type is undetermined. For a COMPLEX entry the dimensionality/units hold
+    # for both the real and the imaginary part (e.g. a complex frequency).
     set etype [entryType_ $node]
-    if { $etype eq "REAL" } {
+    if { $etype eq "REAL" || $etype eq "COMPLEX" } {
 	if { $dimNode eq {} } {
-	    strictErr_ $node "$tag entry is REAL but has no <dimensionality> (mandatory under --strict)"
+	    strictErr_ $node "$tag entry is $etype but has no <dimensionality> (mandatory under --strict)"
 	    return
 	}
     } elseif { $etype ne {} } {
-	# a determined non-REAL type
+	# a determined type that is neither REAL nor COMPLEX
 	if { $dimNode ne {} } {
-	    strictErr_ $node "$tag entry has -type $etype but carries a <dimensionality> (forbidden under --strict: <dimensionality> is REAL-only)"
+	    strictErr_ $node "$tag entry has -type $etype but carries a <dimensionality> (forbidden under --strict: <dimensionality> is for REAL/COMPLEX only)"
 	}
 	return
     } else {

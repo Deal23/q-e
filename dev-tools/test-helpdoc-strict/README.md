@@ -16,7 +16,8 @@ Exit status is `0` iff every expectation holds.
   and also builds in non-strict (legacy) mode.
 * each `bad_*.def` file is rejected by `--strict`, one per rule:
   * `bad_missing_dim.def`        -- REAL var without `<dimensionality>`
-  * `bad_dim_on_nonreal.def`     -- non-REAL var carrying a `<dimensionality>`
+  * `bad_missing_dim_complex.def` -- COMPLEX var without `<dimensionality>`
+  * `bad_dim_on_nonreal.def`     -- non-REAL, non-COMPLEX var carrying a `<dimensionality>`
   * `bad_required_default.def`   -- `status {required}` var that also has a `<default>`
   * `bad_missing_units.def`      -- dimensionful var without `<units>`
   * `bad_vocab.def`              -- dimensionality term outside the vocabulary

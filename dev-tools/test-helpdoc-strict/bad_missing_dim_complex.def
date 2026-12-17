@@ -1,0 +1,10 @@
+# BAD: a COMPLEX var without a <dimensionality> (mandatory under --strict,
+# exactly as for REAL).
+input_description -distribution {Quantum ESPRESSO} -package TEST -program test.x {
+    namelist TEST {
+        var w_freq -type COMPLEX {
+            default { (0.d0, 0.d0) }
+            info { complex frequency }
+        }
+    }
+}

@@ -1,5 +1,5 @@
 # BAD: a non-REAL var carrying a <dimensionality> (rule A violation under
-# --strict: <dimensionality> is REAL-only -- an INTEGER/CHARACTER/LOGICAL
+# --strict: <dimensionality> is REAL/COMPLEX-only -- an INTEGER/CHARACTER/LOGICAL
 # entry must NOT declare one).
 input_description -distribution {Quantum ESPRESSO} -package TEST -program test.x {
     namelist TEST {
