@@ -164,7 +164,9 @@ CONTAINS
       CASE ( 3 )
         ! TB09
         imeta  = 208
-        imetac = 231
+        imetac = 0
+        icorr  = 4  ! PW LDA correlation
+        is_libxc(6) = .FALSE.
       CASE ( 5 )
         ! SCAN
         imeta = 263
@@ -195,9 +197,11 @@ CONTAINS
 #endif
     !
     ! ... warning for MGGA exch and non-MGGA corr or vice versa
+    !     (TB09 is exempt: LDA correlation is part of its definition)
     !
-    IF ( ((imeta==0 .AND. iexch+igcx/=0) .AND. (imetac/=0 .AND. icorr+igcc==0)) .OR. &
-         ((imeta/=0 .AND. iexch+igcx==0) .AND. (imetac==0 .AND. icorr+igcc/=0)) )   &
+    IF ( imeta/=208 .AND.                                                            &
+         (((imeta==0 .AND. iexch+igcx/=0) .AND. (imetac/=0 .AND. icorr+igcc==0)) .OR. &
+          ((imeta/=0 .AND. iexch+igcx==0) .AND. (imetac==0 .AND. icorr+igcc/=0))) )  &
       CALL xclib_infomsg( 'matching_shortIDs', 'WARNING: an MGGA functional of one &
                           &kind has been read together with a non-MGGA one of the &
                           &other kind. This is not a standard choice and has not &
@@ -1408,7 +1412,8 @@ CONTAINS
           shortname = 'RSCAN'
        ELSEIF (imeta==497 .AND. imetac==498) THEN
           shortname = 'R2SCAN'
-       ELSEIF (imeta==208 .AND. imetac==231) THEN
+       ELSEIF (imeta==208 .AND. imetac==0 .AND. iexch==0 .AND. icorr==4 .AND. &
+               igcx==0 .AND. igcc==0 .AND. .NOT.is_libxc(2)) THEN
           shortname = 'TB09'
        ENDIF
     ENDIF

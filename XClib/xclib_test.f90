@@ -581,6 +581,12 @@ PROGRAM xclib_test
     imetac1 = xclib_get_ID('MGGA','CORR')
     IF (imeta1+imetac1/=0) MGGA = .TRUE.
     !
+    ! Test only the MGGA part when LDA/GGA terms come with it (TB09).
+    !
+    IF (MGGA) THEN
+      LDA = .FALSE. ; GGA = .FALSE.
+    ENDIF
+    !
     id_vec(1) = iexch1  ;  id_vec(2) = icorr1
     id_vec(3) = igcx1   ;  id_vec(4) = igcc1
     id_vec(5) = imeta1  ;  id_vec(6) = imetac1
