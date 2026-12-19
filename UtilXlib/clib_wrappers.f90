@@ -238,13 +238,13 @@ CONTAINS
     CHARACTER(len=32), INTENT (OUT) :: fmd5
     !
     INTERFACE
-    SUBROUTINE cget_md5(cfile, cmd5, cierr) BIND(C, name="get_md5")
-    ! void get_md5(const char *file, char *md5, int err)
+    FUNCTION cget_md5(cfile, cmd5) BIND(C, name="get_md5")
+    ! int get_md5(const char *file, char *md5)
       USE ISO_C_BINDING
       CHARACTER(kind=c_char) :: cfile(*)
       CHARACTER(kind=c_char) :: cmd5(*)
-      INTEGER(kind=c_int)    :: cierr
-    END SUBROUTINE cget_md5
+      INTEGER(kind=c_int)    :: cget_md5
+    END FUNCTION cget_md5
     END INTERFACE
     !
     INTEGER,PARAMETER :: md5_length = 32
@@ -256,7 +256,7 @@ CONTAINS
     !
     cfile = TRIM(ffile)//C_NULL_CHAR
     !
-    CALL cget_md5(cfile, cmd5, cierr)
+    cierr = cget_md5(cfile, cmd5)
     !
     DO i = 1,md5_length
        fmd5(i:i) = cmd5(i:i)
