@@ -96,9 +96,6 @@ ACX_LIBXC()
 # Setting FoX...
 X_AC_QE_FOX()
 
-# Checking for IBM MASS library (obsolete?) ...
-X_AC_QE_MASS()
-
 # check for MPI library...
 X_AC_QE_MPI()
 

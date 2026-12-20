@@ -1,31 +1,33 @@
 !
-! Copyright (C) 2001-2007 Quantum ESPRESSO group
+! Copyright (C) 2001-2027 Quantum ESPRESSO Foundation
 ! This file is distributed under the terms of the
 ! GNU General Public License. See the file `License'
 ! in the root directory of the present distribution,
 ! or http://www.gnu.org/copyleft/gpl.txt .
 !
-!
 !--------------------------------------------------------------------
 subroutine sph_bes (msh, r, q, l, jl)
   !$acc routine vector
   !--------------------------------------------------------------------
-  !! Spherical Bessel function.
+  !! Compute spherical Bessel functions jl(x) for 0 <= l <=6
+  !! Not-so-smart algorithm using series expansion for small x,
+  !! analytic expressions otherwise
+  !! OpenACC vector routine, calls to upf_error are not possible
   !
   USE upf_kinds, only: DP
   USE upf_const, only: eps14
   !
   implicit none
   !
-  integer :: msh
+  integer, intent(in) :: msh
   !! number of grid points points
-  integer :: l
+  integer, intent(in) :: l
   !! angular momentum (-1 <= l <= 6)
-  real(DP) :: r (msh)
+  real(DP), intent(in) :: r (msh)
   !! radial grid
-  real(DP) :: q
+  real(DP), intent(in) :: q
   !! q
-  real(DP) :: jl (msh)
+  real(DP), intent(out) :: jl (msh)
   !! Output: Spherical Bessel function \(j_l(q*r(i))\)
   !
   ! xseries = convergence radius of the series for small x of j_l(x)
@@ -33,64 +35,37 @@ subroutine sph_bes (msh, r, q, l, jl)
   integer :: i, ir, ir0
   integer :: semifact
   !
-#if defined (__MASS)
-  real(DP) :: qr(msh), sin_qr(msh), cos_qr(msh)
-#endif
- 
+  if (l < 0 .or. l > 6) stop ! call upf_error ('sph_bes', 'bad value of l', 1)
+
   !  case q=0
 
   if (abs (q) < eps14) then
-     if (l == -1) then
-        stop !call upf_error ('sph_bes', 'j_{-1}(0) ?!?', 1)
-     elseif (l == 0) then
-        !$acc loop vector
-        do ir = 1, msh
-          jl(ir) = 1.d0
-        enddo
+     if (l == 0) then
+        x = 1.0_dp
      else
-        !$acc loop vector
-        do ir = 1, msh
-          jl(ir) = 0.d0
-        enddo  
-     endif
+        x = 0.0_dp
+     end if
+     !$acc loop vector
+     do ir = 1, msh
+        jl(ir) = x
+     enddo
      return
   end if 
 
-  !  case l=-1
-
-  if (l == - 1) then
-     if (abs (q * r (1) ) < eps14) stop !call upf_error ('sph_bes', 'j_{-1}(0) ?!?',1)
-
-#if defined (__MASS)
-
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     jl = cos_qr / qr
-
-#else
-     !$acc loop vector
-     do ir = 1, msh
-       jl (ir) = cos (q * r (ir) ) / (q * r (ir) )
-     enddo
-#endif
-
-     return
-
-  end if
-
-  ! series expansion for small values of the argument
-  ! ir0 is the first grid point for which q*r(ir0) > xseries
-  ! notice that for small q it may happen that q*r(msh) < xseries !
+  ! series expansion for small values of the argument: at small x=q*r
+  ! the analytical expressions are numerically unstable
+  ! ir0 is the first grid point for which q*r(ir0) > xseries*(l+1)
+  ! Note: radius increases with l because instability becomes more serius
+  !       at higher l
 
   ir0 = msh+1
   !$acc loop vector
   do ir = 1, msh
-     if ( abs (q * r (ir) ) > xseries ) then
+     if ( abs (q * r (ir) ) > xseries*(l+1) ) then
         ir0 = ir
         exit
      end if
   end do
-
   !$acc loop vector
   do ir = 1, ir0 - 1
      x = q * r (ir)
@@ -113,75 +88,33 @@ subroutine sph_bes (msh, r, q, l, jl)
                 ( 1.0_dp - x**2/4.0_dp/2.0_dp/DBLE(2*l+9) ) ) ) )
   end do
 
-  ! the following shouldn't be needed but do you trust compilers
-  ! to do the right thing in this special case ? I don't - PG
-
-  if ( ir0 > msh ) return
+  ! points with ir > ir0 are treated analytically
 
   if (l == 0) then
 
-#if defined (__MASS)
-
-     qr = q * r
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = sin_qr(ir0:) / (q * r (ir0:) )
-
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = sin (q * r (ir) ) / (q * r (ir) )
      enddo
-#endif
 
   elseif (l == 1) then
 
-#if defined (__MASS)
-
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = ( sin_qr(ir0:) / (q * r (ir0:) ) - &
-                   cos_qr(ir0:) ) / (q * r (ir0:) )
-
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = (sin (q * r (ir) ) / (q * r (ir) ) - &
                   cos (q * r (ir) ) ) / (q * r (ir) )
      enddo
-#endif
 
   elseif (l == 2) then
 
-#if defined (__MASS)
-
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = ( (3.d0 / (q*r(ir0:)) - (q*r(ir0:)) ) * sin_qr(ir0: ) - &
-                    3.d0 * cos_qr(ir0:) ) / (q*r(ir0:))**2
-
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = ( (3.d0 / (q*r(ir)) - (q*r(ir)) ) * sin (q*r(ir)) - &
                     3.d0 * cos (q*r(ir)) ) / (q*r(ir))**2
      enddo
-#endif
 
   elseif (l == 3) then
 
-#if defined (__MASS)
-
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = (sin_qr (ir0:) * &
-                  (15.d0 / (q*r(ir0:)) - 6.d0 * (q*r(ir0:)) ) + &
-                  cos_qr (ir0:) * ( (q*r(ir0:))**2 - 15.d0) ) / &
-                  (q*r(ir0:))**3
-
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = (sin (q*r(ir)) * &
@@ -189,22 +122,9 @@ subroutine sph_bes (msh, r, q, l, jl)
                  cos (q*r(ir)) * ( (q*r(ir))**2 - 15.d0) ) / &
                  (q*r(ir)) **3
      enddo
-#endif
 
   elseif (l == 4) then
 
-#if defined (__MASS)
-
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = (sin_qr (ir0:) * &
-                  (105.d0 - 45.d0 * (q*r(ir0:))**2 + (q*r(ir0:))**4) + &
-                  cos_qr (ir0:) * &
-                  (10.d0 * (q*r(ir0:))**3 - 105.d0 * (q*r(ir0:))) ) / &
-                    (q*r(ir0:))**5
-
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = (sin (q*r(ir)) * &
@@ -213,21 +133,9 @@ subroutine sph_bes (msh, r, q, l, jl)
                  (10.d0 * (q*r(ir))**3 - 105.d0 * (q*r(ir))) ) / &
                     (q*r(ir))**5
      enddo
-#endif
 
   elseif (l == 5) then
 
-#if defined (__MASS)
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = (-cos_qr(ir0:) - &
-                  (945.d0*cos_qr(ir0:)) / (q*r(ir0:)) ** 4 + &
-                  (105.d0*cos_qr(ir0:)) / (q*r(ir0:)) ** 2 + &
-                  (945.d0*sin_qr(ir0:)) / (q*r(ir0:)) ** 5 - &
-                  (420.d0*sin_qr(ir0:)) / (q*r(ir0:)) ** 3 + &
-                  ( 15.d0*sin_qr(ir0:)) / (q*r(ir0:)) ) / (q*r(ir0:))
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = (-cos(q*r(ir)) - &
@@ -237,23 +145,9 @@ subroutine sph_bes (msh, r, q, l, jl)
                   (420.d0*sin(q*r(ir))) / (q*r(ir)) ** 3 + &
                   ( 15.d0*sin(q*r(ir))) / (q*r(ir)) ) / (q*r(ir))
      enddo
-#endif
 
   elseif (l == 6) then
 
-#if defined (__MASS)
-
-     qr = q * r
-     call vcos( cos_qr, qr, msh)
-     call vsin( sin_qr, qr, msh)
-     jl (ir0:) = ((-10395.d0*cos_qr(ir0:)) / (q*r(ir0:))**5 + &
-                  (  1260.d0*cos_qr(ir0:)) / (q*r(ir0:))**3 - &
-                  (    21.d0*cos_qr(ir0:)) / (q*r(ir0:))    - &
-                             sin_qr(ir0:)                   + &
-                  ( 10395.d0*sin_qr(ir0:)) / (q*r(ir0:))**6 - &
-                  (  4725.d0*sin_qr(ir0:)) / (q*r(ir0:))**4 + &
-                  (   210.d0*sin_qr(ir0:)) / (q*r(ir0:))**2 ) / (q*r(ir0:))
-#else
      !$acc loop vector
      do ir = ir0, msh
        jl (ir) = ((-10395.d0*cos(q*r(ir))) / (q*r(ir))**5 + &
@@ -263,29 +157,20 @@ subroutine sph_bes (msh, r, q, l, jl)
                   ( 10395.d0*sin(q*r(ir))) / (q*r(ir))**6 - &
                   (  4725.d0*sin(q*r(ir))) / (q*r(ir))**4 + &
                   (   210.d0*sin(q*r(ir))) / (q*r(ir))**2 ) / (q*r(ir))
+        !x = q*r(ir)
+        ! next formula might be more stable for small values of x
+        ! it might be less stable for large values of x, tough
+        !jl (ir) =( 10395.d0*(sin(x)-x*cos(x)) + &
+        !          ( 1260.d0*x*cos(x)-4725.d0*sin(x) ) * x**2 - &
+        !              21.d0*cos(x) * x**5 - sin(x)*x**6 + &
+        !             210.d0*sin(x) * x**4 ) / x**7
      enddo
-#endif
-
-  else
-
-     stop !call upf_error ('sph_bes', 'not implemented', abs(l))
 
   endif
-  !
+
   return
+
 end subroutine sph_bes
-
-integer function semifact(n)
-  ! semifact(n) = n!!
-  implicit none
-  integer :: n, i
-
-  semifact = 1
-  do i = n, 1, -2
-     semifact = i*semifact
-  end do
-  return
-end function semifact
 !
 SUBROUTINE sph_dbes ( nr, r, xg, l, jl, djl )
   !
