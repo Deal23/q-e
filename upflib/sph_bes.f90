@@ -12,6 +12,7 @@ subroutine sph_bes (msh, r, q, l, jl)
   !! Compute spherical Bessel functions jl(x) for 0 <= l <=6
   !! Not-so-smart algorithm using series expansion for small x,
   !! analytic expressions otherwise
+  !! OpenACC vector routine, calls to upf_error are not possible
   !
   USE upf_kinds, only: DP
   USE upf_const, only: eps14
@@ -34,7 +35,7 @@ subroutine sph_bes (msh, r, q, l, jl)
   integer :: i, ir, ir0
   integer :: semifact
   !
-  if (l < 0 .or. l > 6) call upf_error ('sph_bes', 'bad value of l', 1)
+  if (l < 0 .or. l > 6) stop ! call upf_error ('sph_bes', 'bad value of l', 1)
 
   !  case q=0
 
