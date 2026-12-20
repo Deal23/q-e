@@ -12,7 +12,6 @@ The following libraries have been found:
   @fft_line@
   @mpi_line@
   @hdf5_line@
-  @mass_line@
   @libxc_line@
 
 Please check if this is what you expect.

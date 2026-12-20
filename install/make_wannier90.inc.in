@@ -29,5 +29,5 @@ FCOPTS=@f90flags@
 LDOPTS=@ldflags@
 AR=@ar@
 ARFLAGS=@arflags@
-LIBS = @lapack_libs@ @blas_libs@ @mass_libs@
+LIBS = @lapack_libs@ @blas_libs@
 

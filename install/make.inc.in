@@ -170,10 +170,6 @@ ENVIRON_LIBS = @environ_libs@
 
 MPI_LIBS       = @mpi_libs@
 
-# IBM-specific: MASS libraries, if available and if -D__MASS is defined in FDFLAGS
-
-MASS_LIBS      = @mass_libs@
-
 # CUDA libraries
 CUDA_LIBS=@cuda_libs@ -L$(BUILDDIR)/devxlib/src -ldevXlib
 

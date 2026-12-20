@@ -34,7 +34,6 @@ blas_libs=$BLAS_LIBS     # blas library - specify e.g. /my/blas/lib/libmyblas.a
 lapack_libs=$LAPACK_LIBS # lapack library, similar to above
 fft_libs=$FFT_LIBS       # FFT libraries - may depend upon DFLAGS
 mpi_libs=$MPI_LIBS       # MPI libraries - shouldn't be needed
-mass_libs=$MASS_LIBS     # MASS libraries (IBM only)
 libdirs=$LIBDIRS         # Where to look for libraries (e.g. /my/blas/lib)
 scalapack_libs=$SCALAPACK_LIBS # scalapack libs
 scalapack_dir=$SCALAPACK_LIB  # Where to look for scalapack libs
