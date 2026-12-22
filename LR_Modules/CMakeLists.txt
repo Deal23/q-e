@@ -78,11 +78,31 @@ set(sources
     response_kernels.f90
     efermi_shift.f90
     dfpt_kernels.f90)
+if(QE_DCU_CG)
+    list(APPEND sources dcu_cg_iface.f90)
+endif()
+if(QE_DCU_LR_GRID)
+    list(APPEND sources dcu_grid_iface.f90)
+endif()
 qe_enable_cuda_fortran("${sources}")
 if(QE_DCU_VLOC)
     set_source_files_properties(ch_psi_all.f90 PROPERTIES COMPILE_DEFINITIONS QE_DCU_VLOC)
 endif()
 qe_add_library(qe_lr_modules ${sources})
+# These macros guard Fortran USE statements. Make the target's dependency
+# scanner see the same definitions as the compiler (also on Unix Makefiles).
+if(QE_DCU_CG)
+    target_compile_definitions(qe_lr_modules PRIVATE QE_DCU_CG)
+    if(QE_ENABLE_PLUGINS)
+        target_compile_definitions(qe_lr_modules PRIVATE QE_DCU_CG_PLUGINS)
+    endif()
+endif()
+if(QE_DCU_LR_GRID)
+    target_compile_definitions(qe_lr_modules PRIVATE QE_DCU_LR_GRID)
+endif()
+if(QE_DCU_CG OR QE_DCU_LR_GRID)
+    target_link_libraries(qe_lr_modules PRIVATE qe_pw_dcu_vloc)
+endif()
 target_link_libraries(qe_lr_modules
     PRIVATE
         qe_openacc_fortran

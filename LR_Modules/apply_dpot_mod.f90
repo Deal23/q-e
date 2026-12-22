@@ -98,6 +98,9 @@ MODULE apply_dpot_mod
     USE noncollin_module,  ONLY : noncolin, domag, npol, nspin_mag
     USE lsda_mod,          ONLY : current_spin
     USE fft_helper_subroutines, ONLY : fftx_ntgrp
+#ifdef QE_DCU_LR_GRID
+    USE dcu_grid_iface,    ONLY : try_dcu_dpot
+#endif
     !
     IMPLICIT NONE
     !
@@ -122,6 +125,12 @@ MODULE apply_dpot_mod
     !! Task groups: size of the potential.
     !
     CALL start_clock("apply_dpot_b")
+#ifdef QE_DCU_LR_GRID
+    IF (try_dcu_dpot(ik, psi, dv, dvpsi)) THEN
+       CALL stop_clock("apply_dpot_b")
+       RETURN
+    END IF
+#endif
     !
     !$acc enter data copyin(psi)
     !$acc update device(dv(1:dffts%nnr, 1:nspin_mag))

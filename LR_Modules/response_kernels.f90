@@ -79,6 +79,10 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    USE lr_nc_mag,             ONLY : lr_apply_time_reversal
    USE incdrhoscf_mod,        ONLY : incdrhoscf, incdrhoscf_nc
    USE constrained_dfpt,      ONLY : cdfpt, cdfpt_subtract_active_wfc
+#if defined(QE_DCU_CG)
+   USE dcu_cg_iface,          ONLY : try_dcu_cgsolve
+   USE io_global,             ONLY : ionode
+#endif
    !
    IMPLICIT NONE
    !
@@ -132,6 +136,11 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    !
    EXTERNAL ch_psi_all, cg_psi
    !! functions passed to cgsolve_all
+#if defined(QE_DCU_CG)
+   LOGICAL, SAVE :: reported_dcu_cg = .FALSE.
+   CHARACTER :: dcu_trace
+   INTEGER :: trace_status
+#endif
    !
    ! Initialization
    !
@@ -264,9 +273,24 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
          !
          conv_root = .TRUE.
          !
-         ! TODO: should nbnd_occ(ikk) be nbnd_occ(ikmk)?
-         CALL cgsolve_all(ch_psi_all, cg_psi, et(1, ikmk), dvpsi, dpsi, h_diag, &
-            npwx, npwq, thresh, ik, num_iter, conv_root, anorm, nbnd_occ(ikk), npol)
+#if defined(QE_DCU_CG)
+         ! Only this static operator is implemented, not arbitrary cgsolve_all callbacks.
+         IF (try_dcu_cgsolve(ikk, ikq, time_reversed, exclude_hubbard_, h_diag, &
+                            dvpsi, dpsi, thresh, num_iter, conv_root, anorm)) THEN
+            IF (conv_root .AND. ionode .AND. .NOT. reported_dcu_cg) THEN
+               CALL get_environment_variable('QE_DCU_CG_TRACE', dcu_trace, status=trace_status)
+               IF (trace_status == 0 .AND. dcu_trace == '1') &
+                  WRITE(stdout,'(A)') 'QE_DCU_CG response=sternheimer_kernel completed'
+               reported_dcu_cg = .TRUE.
+            END IF
+         ELSE
+#endif
+            ! TODO: should nbnd_occ(ikk) be nbnd_occ(ikmk)?
+            CALL cgsolve_all(ch_psi_all, cg_psi, et(1, ikmk), dvpsi, dpsi, h_diag, &
+               npwx, npwq, thresh, ik, num_iter, conv_root, anorm, nbnd_occ(ikk), npol)
+#if defined(QE_DCU_CG)
+         END IF
+#endif
          !
          tot_num_iter = tot_num_iter + num_iter
          tot_cg_calls = tot_cg_calls + 1

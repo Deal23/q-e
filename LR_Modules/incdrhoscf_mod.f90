@@ -30,6 +30,9 @@ CONTAINS
   USE klist,                ONLY : ngk,igk_k
   USE qpoint,               ONLY : ikks, ikqs
   USE control_lr,           ONLY : nbnd_occ
+#ifdef QE_DCU_LR_GRID
+  USE dcu_grid_iface,       ONLY : try_dcu_drho
+#endif
   USE mp_bands,             ONLY : me_bgrp, inter_bgrp_comm, ntask_groups
   USE mp,                   ONLY : mp_sum
   USE fft_helper_subroutines
@@ -82,6 +85,11 @@ CONTAINS
   ! dpsi contains the   perturbed wavefunctions of this k point
   ! evc  contains the unperturbed wavefunctions of this k point
   !
+#ifdef QE_DCU_LR_GRID
+  ! Only the smooth-grid contribution moves to HIP. Both paths continue
+  ! through the same ultrasoft update with the original, unsliced dpsi.
+  IF (.NOT. try_dcu_drho(ik, nb1, nbnd_occ(ikk), evc, dpsi, wgt, drhoscf)) THEN
+#endif
   IF ( dffts%has_task_groups ) THEN
      !
      ! calculation with task groups (no GPU acceleration)
@@ -195,6 +203,9 @@ CONTAINS
      DEALLOCATE(dpsic)
      !
   ENDIF
+#ifdef QE_DCU_LR_GRID
+  END IF
+#endif
   !
   ! Ultrasoft contribution
   ! Calculate dbecsum = <evc|vkb><vkb|dpsi>
