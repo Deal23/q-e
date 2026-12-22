@@ -110,6 +110,14 @@ option(QE_CLOCK_SECONDS
     "print program time in seconds" OFF)
 option(QE_FFTW_INTERNAL
     "enable internal reference fftw" OFF)
+option(QE_DCU_FFT_STICKS
+    "experimental host-staged hipFFT backend for FFTXlib cft_1z only" OFF)
+if(QE_DCU_FFT_STICKS)
+    if(QE_GPU OR QE_ENABLE_MPI_GPU_AWARE OR QE_ENABLE_STATIC_BUILD OR NOT QE_FFTW_INTERNAL)
+        message(FATAL_ERROR "QE_DCU_FFT_STICKS needs a host build with QE_FFTW_INTERNAL=ON, shared HIP libraries, and no QE_GPU/GPU-aware MPI")
+    endif()
+    enable_language(CXX)
+endif()
 set(QE_ENABLE_SANITIZER "none" CACHE STRING "none,asan,ubsan,tsan,msan")
 set(QE_ENABLE_PLUGINS "" CACHE STRING "Semicolon-separated list of plugins")
 option(QE_AUTO_SUBMODULE_UPDATE

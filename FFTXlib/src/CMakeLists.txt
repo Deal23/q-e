@@ -30,6 +30,17 @@ if(QE_ENABLE_CUDA)
         fft_scatter_gpu.f90
         fft_scatter_2d_gpu.f90)
 endif()
+if(QE_DCU_FFT_STICKS)
+    find_package(hip CONFIG REQUIRED)
+    find_package(rocfft CONFIG REQUIRED)
+    find_package(hipfft CONFIG REQUIRED)
+    find_package(Threads REQUIRED)
+    add_library(qe_fftx_hip_sticks fft_dcu_sticks.cpp)
+    target_compile_features(qe_fftx_hip_sticks PRIVATE cxx_std_11)
+    target_link_libraries(qe_fftx_hip_sticks PRIVATE hip::host hip::hipfft Threads::Threads)
+    list(APPEND f_src_fftx fft_scalar.dcu_sticks.f90)
+    qe_install_targets(qe_fftx_hip_sticks)
+endif()
 qe_enable_cuda_fortran("${f_src_fftx}")
 
 set(c_src_fftx
@@ -44,6 +55,10 @@ qe_add_library(qe_fftx
     ${f_src_fftx} 
     ${qe_ext_fft_wrappers})
 
+if(QE_DCU_FFT_STICKS)
+    target_compile_definitions(qe_fftx PRIVATE QE_DCU_FFT_STICKS)
+    target_link_libraries(qe_fftx PRIVATE qe_fftx_hip_sticks)
+endif()
 target_link_libraries(qe_fftx
     PRIVATE
         qe_fftx_c

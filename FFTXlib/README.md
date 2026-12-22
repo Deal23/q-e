@@ -35,6 +35,15 @@ A python script to extract the parameters from an output file of pw.x is also av
 
 Replace `X` and `Y` with appropriate values for your simualtion.
     
+## Experimental host-staged hipFFT sticks (CMake, opt-in)
+
+`-DQE_DCU_FFT_STICKS=ON -DQE_FFTW_INTERNAL=ON` replaces only host `cft_1z` with batched double-complex hipFFT via the HIP host runtime. Keep `QE_GPU` and `QE_GPU_ARCHS` empty; this is **not** a switch for device-resident PW/PH, HIP-aware MPI, the full 3-D or 2-D FFT, or non-FFT linear algebra. A host C++ compiler and the HIP and hipFFT CMake packages are required only when enabled. Untouched internal FFTW is the matching CPU reference (`-DQE_DCU_FFT_STICKS=OFF`). The Makefile build is unchanged. Use separate source-compatible build directories, never an in-use restart tree.
+
+* The backend stages host buffers on each call. The active stick length, batch count and padded leading dimension key one bounded plan and buffer per process. Forward scaling and padded outputs follow the internal FFTW implementation. MPI transposes remain on the host. Several different grid sizes may repeatedly displace this first-stage cache; performance is an empirical question.
+* Every accelerator rank must see exactly one device; when testing multiple ranks the scheduler must bind each to a distinct physical device. No implicit selection by global rank, no silent CPU fallback. Setting `QE_DCU_FFT_TRACE=1` prints the first successfully executed, synchronized and copied-back transform including the device architecture. A linked library alone is not evidence of offload.
+* In each test-enabled build run `cmake --build BUILD --target qe_fft_sticks_check qe_fft_sticks_bench`. `ctest --test-dir CPU_BUILD -R '^fft_sticks_cpu$'` needs no device. Run `ctest --test-dir HIP_BUILD -R '^fft_sticks_hip$'` only with an allocated device. Both compare to an independent direct DFT, check the working array, signed normalization, guards/padding, plan changes and a zero-size batch. On the **same allocated node**, run both versions of `bin/qe_fft_sticks_bench`; times are host wall times per forward/backward pair including copies, reporting the first pair separately from the median of seven warm batches. This is not an end-to-end QE benchmark.
+* Serial/non-distributed transforms may call `cfft3d/cfft3ds` without entering the new code. Demand an execution trace and equivalent energies/forces and Γ dynamical matrices in genuinely distributed PW/PH before drawing a speedup or accuracy conclusion. Test a fixed geometry and signed optical frequencies, not an interrupted checkpoint made by another binary.
+
 ## Files
 Compile time parameters:
 

@@ -32,7 +32,12 @@
 #elif defined(__SX6)
      USE fft_scalar_sx6
 #elif defined(__FFTW)
+#if defined(QE_DCU_FFT_STICKS)
+     USE fft_scalar_fftw, ONLY : cft_2xy, cfft3d, cfft3ds
+     USE fft_scalar_dcu_sticks, ONLY : cft_1z
+#else
      USE fft_scalar_fftw
+#endif
 #else
 #error No fft_scalar backend selected!
 #endif

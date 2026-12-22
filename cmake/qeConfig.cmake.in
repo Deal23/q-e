@@ -1,3 +1,9 @@
 include(CMakeFindDependencyMacro)
+if(@QE_DCU_FFT_STICKS@)
+    find_dependency(hip CONFIG)
+    find_dependency(rocfft CONFIG)
+    find_dependency(hipfft CONFIG)
+    find_dependency(Threads)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/qeTargets.cmake")
