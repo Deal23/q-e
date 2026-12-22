@@ -80,32 +80,54 @@ void check(hipfftResult rc, const char *op)
 }
 #define CHECK(call) check((call), #call)
 
-// One bounded process-local entry on visible device 0. Retain the last plan
-// and allocation until rank exit: no HIP calls from destructors/atexit after
-// a runtime finalizer. Eviction only occurs after a synchronized success.
+// A Krylov solve repeatedly changes the active band count on the SAME grid.
+// Retain one plan per tile size but only one grid, one data allocation and one
+// shared FFT work area. All plans use the same serialized stream. No HIP calls
+// from destructors after runtime finalization.
+constexpr int tile_limit = 8;
 struct Cache {
     std::mutex mutex;
     bool poisoned = false, reported = false;
     hipStream_t stream{};
+    std::array<hipfftHandle,tile_limit> plans{};
+    std::array<size_t,tile_limit> work_bytes{};
     hipfftHandle plan{};
     std::array<int,3> shape{};
-    int batch = 0;
-    void *slab = nullptr;
-    size_t capacity = 0;
+    void *slab = nullptr, *work = nullptr;
+    size_t capacity = 0, work_capacity = 0;
 
     void prepare(std::array<int,3> dims, int n, int tile, size_t bytes)
     {
         if (!stream) CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
-        if (shape != dims || batch != tile) {
-            if (plan) CHECK(hipfftDestroy(plan));
-            CHECK(hipfftCreate(&plan));
-            size_t work = 0; // hipFFT owns the plan's work area
-            CHECK(hipfftMakePlanMany(plan, 3, dims.data(), dims.data(), 1, n,
-                                     dims.data(), 1, n, HIPFFT_Z2Z, tile, &work));
-            CHECK(hipfftSetStream(plan, stream));
+        if (shape != dims) {
+            for (auto &p : plans) if (p) { CHECK(hipfftDestroy(p)); p = {}; }
+            work_bytes.fill(0);
             shape = dims;
-            batch = tile;
         }
+        auto &p = plans[tile-1];
+        if (!p) {
+            CHECK(hipfftCreate(&p));
+            CHECK(hipfftSetAutoAllocation(p, 0));
+            size_t &need = work_bytes[tile-1];
+            CHECK(hipfftMakePlanMany(p, 3, dims.data(), dims.data(), 1, n,
+                                     dims.data(), 1, n, HIPFFT_Z2Z, tile, &need));
+            CHECK(hipfftSetStream(p, stream));
+            if (need > work_capacity) {
+                if (work) CHECK(hipFree(work));
+                CHECK(hipMalloc(&work, need));
+                work_capacity = need;
+                // hipFFT handles remember their own pointer. Rebind after a grow.
+                for (int i = 0; i < tile_limit; ++i)
+                    if (plans[i] && work_bytes[i]) CHECK(hipfftSetWorkArea(plans[i], work));
+            } else if (need) {
+                CHECK(hipfftSetWorkArea(p, work));
+            }
+            const char *trace = std::getenv("QE_DCU_VLOC_TRACE");
+            if (trace && trace[0] == '1' && trace[1] == '\0')
+                std::fprintf(stderr, "QE_DCU_VLOC plan_created grid=%dx%dx%d tile=%d work_bytes=%zu\n",
+                             dims[2], dims[1], dims[0], tile, need);
+        }
+        plan = p;
         if (bytes > capacity) {
             if (slab) CHECK(hipFree(slab));
             CHECK(hipMalloc(&slab, bytes));
@@ -139,7 +161,7 @@ void apply(Cache &c, int nx, int ny, int nz, int n, size_t pitch, int npw, int b
     // At most 8 bands and a 64 MiB target for band-dependent buffers (at
     // least one band). n and npw are positive int32, so these sizes fit LP64.
     const size_t per_band = (size_t(n) + 2*size_t(npw)) * sizeof(Z);
-    const int tile = std::min({bands, 8, std::max(1, int((64u << 20) / per_band))});
+    const int tile = std::min({bands, tile_limit, std::max(1, int((64u << 20) / per_band))});
     const size_t vbytes = size_t(n) * sizeof(double), mbytes = size_t(npw) * sizeof(int);
     // Fortran i + nx*(j + ny*k) is the C layout [nz][ny][nx], also for unequal axes.
     c.prepare({nz, ny, nx}, n, tile, per_band * tile + vbytes + mbytes);
