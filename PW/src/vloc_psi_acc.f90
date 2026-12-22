@@ -155,6 +155,9 @@ SUBROUTINE vloc_psi_k_acc( lda, n, m, psi, v, hpsi )
   !
   USE parallel_include
   USE kinds,         ONLY : DP
+#if defined(QE_DCU_VLOC)
+  USE vloc_dcu_iface, ONLY : try_dcu_vloc_k
+#endif
   USE wvfct,         ONLY : current_k
   USE klist,         ONLY : igk_k
   USE mp_bands,      ONLY : me_bgrp
@@ -184,6 +187,12 @@ SUBROUTINE vloc_psi_k_acc( lda, n, m, psi, v, hpsi )
   IF ( dffts%has_task_groups ) CALL errore('Vloc_psi_acc','no task groups!',2)
   !
   CALL start_clock ('vloc_psi')
+#if defined(QE_DCU_VLOC)
+  IF (try_dcu_vloc_k(dffts, lda, n, m, igk_k(:,current_k), psi, v, hpsi)) THEN
+     CALL stop_clock ('vloc_psi')
+     RETURN
+  END IF
+#endif
   !
   incr = many_fft
   dffts_nnr = dffts%nnr

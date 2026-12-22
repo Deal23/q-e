@@ -13,6 +13,10 @@ SUBROUTINE ch_psi_all (n, h, ah, e, ik, m)
   ! This routine applies the operator ( H - \epsilon S + alpha_pv P_v)
   ! to a vector h. The result is given in ah.
   !
+#if defined(QE_DCU_VLOC)
+  USE vloc_dcu_iface,       ONLY : dcu_vloc_calls
+  USE io_global,            ONLY : stdout, ionode
+#endif
   USE kinds,                ONLY : DP
   USE cell_base,            ONLY : tpiba
   USE wvfct,                ONLY : npwx, nbnd, current_k
@@ -53,6 +57,11 @@ SUBROUTINE ch_psi_all (n, h, ah, e, ik, m)
   !   local variables
   !
   INTEGER :: ibnd, ig
+#if defined(QE_DCU_VLOC)
+  INTEGER(KIND(dcu_vloc_calls)) :: before_vloc
+  LOGICAL, SAVE :: reported = .FALSE.
+  CHARACTER :: trace
+#endif
   ! counter on bands
   ! counter on G vetors
 
@@ -99,7 +108,18 @@ SUBROUTINE ch_psi_all (n, h, ah, e, ik, m)
   ah (:,:) = (0.d0, 0.d0)
   !$acc end kernels
   !
+#if defined(QE_DCU_VLOC)
+  before_vloc = dcu_vloc_calls
+#endif
   CALL h_psi (npwx, n, m, h, hpsi)
+#if defined(QE_DCU_VLOC)
+  ! Distinguish a successful Sternheimer H application from preparatory PW/NSCF work.
+  IF (.NOT.reported .AND. ionode .AND. dcu_vloc_calls > before_vloc) THEN
+     CALL get_environment_variable('QE_DCU_VLOC_TRACE', trace)
+     IF (trace == '1') WRITE(stdout,'(A)') 'QE_DCU_VLOC response=ch_psi_all completed'
+     reported = .TRUE.
+  END IF
+#endif
   CALL s_psi (npwx, n, m, h, spsi)
   !
   CALL start_clock ('last')

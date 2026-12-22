@@ -44,6 +44,8 @@ Replace `X` and `Y` with appropriate values for your simualtion.
 * In each test-enabled build run `cmake --build BUILD --target qe_fft_sticks_check qe_fft_sticks_bench`. `ctest --test-dir CPU_BUILD -R '^fft_sticks_cpu$'` needs no device. Run `ctest --test-dir HIP_BUILD -R '^fft_sticks_hip$'` only with an allocated device. Both compare to an independent direct DFT, check the working array, signed normalization, guards/padding, plan changes and a zero-size batch. On the **same allocated node**, run both versions of `bin/qe_fft_sticks_bench`; times are host wall times per forward/backward pair including copies, reporting the first pair separately from the median of seven warm batches. This is not an end-to-end QE benchmark.
 * Serial/non-distributed transforms may call `cfft3d/cfft3ds` without entering the new code. Demand an execution trace and equivalent energies/forces and Γ dynamical matrices in genuinely distributed PW/PH before drawing a speedup or accuracy conclusion. Test a fixed geometry and signed optical frequencies, not an interrupted checkpoint made by another binary.
 
+A separate [whole-grid HIP local-potential path](../PW/DCU_VLOC.md) batches the inverse FFT, real-space potential and forward FFT on-device. It is an alternative to the staged sticks above, not a flag for all of PW/PH.
+
 ## Files
 Compile time parameters:
 

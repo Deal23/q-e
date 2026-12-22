@@ -1,5 +1,5 @@
 include(CMakeFindDependencyMacro)
-if(@QE_DCU_FFT_STICKS@)
+if(@QE_DCU_FFT_STICKS@ OR @QE_DCU_VLOC@)
     find_dependency(hip CONFIG)
     find_dependency(rocfft CONFIG)
     find_dependency(hipfft CONFIG)

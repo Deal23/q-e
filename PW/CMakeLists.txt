@@ -277,7 +277,28 @@ if (QE_ENABLE_OSCDFT)
 endif()
 qe_enable_cuda_fortran("${src_pw}")
     
+if(QE_DCU_VLOC)
+    find_package(hip CONFIG REQUIRED)
+    find_package(rocfft CONFIG REQUIRED)
+    find_package(hipfft CONFIG REQUIRED)
+    find_package(Threads REQUIRED)
+    add_library(qe_pw_dcu_vloc SHARED src/vloc_dcu.hip)
+    set_target_properties(qe_pw_dcu_vloc PROPERTIES HIP_STANDARD 14 HIP_STANDARD_REQUIRED ON)
+    target_link_libraries(qe_pw_dcu_vloc PRIVATE hip::host hip::hipfft Threads::Threads)
+    qe_install_targets(qe_pw_dcu_vloc)
+    list(APPEND src_pw src/vloc_dcu_iface.f90)
+    # Do not propagate the experimental path to FFTXlib or the global GPU flags.
+    set_source_files_properties(src/vloc_psi_acc.f90 PROPERTIES COMPILE_DEFINITIONS QE_DCU_VLOC)
+    if(QE_ENABLE_TEST)
+        add_executable(qe_dcu_vloc_check tests/dcu_vloc_check.cpp)
+        target_compile_features(qe_dcu_vloc_check PRIVATE cxx_std_14)
+        target_link_libraries(qe_dcu_vloc_check PRIVATE qe_pw_dcu_vloc)
+    endif()
+endif()
 qe_add_library(qe_pw ${src_pw})
+if(QE_DCU_VLOC)
+    target_link_libraries(qe_pw PRIVATE qe_pw_dcu_vloc)
+endif()
 target_link_libraries(qe_pw
     PRIVATE
         qe_device_lapack

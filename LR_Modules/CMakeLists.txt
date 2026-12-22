@@ -79,6 +79,9 @@ set(sources
     efermi_shift.f90
     dfpt_kernels.f90)
 qe_enable_cuda_fortran("${sources}")
+if(QE_DCU_VLOC)
+    set_source_files_properties(ch_psi_all.f90 PROPERTIES COMPILE_DEFINITIONS QE_DCU_VLOC)
+endif()
 qe_add_library(qe_lr_modules ${sources})
 target_link_libraries(qe_lr_modules
     PRIVATE

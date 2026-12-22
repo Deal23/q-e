@@ -225,6 +225,7 @@ subroutine print_clock_ph
   call print_clock ('h_psi')
   call print_clock ('h_psi:pot')
   call print_clock ('h_psi:calbec')
+  call print_clock ('vloc_psi')
   call print_clock ('s_psi_bgrp')
   call print_clock ('s_psi')
   WRITE( stdout, * )
