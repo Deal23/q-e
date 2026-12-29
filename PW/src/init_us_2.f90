@@ -52,19 +52,30 @@ CONTAINS
     !! allows to use this accelerated routine in non-accelerated code
     !
     LOGICAL :: run_on_gpu
-    INTEGER :: ikb
+    INTEGER :: ikb, cache_status
+    CHARACTER(1) :: cache_flag
+    LOGICAL :: cache_fixed
     !
     run_on_gpu = .FALSE.
     IF (PRESENT(run_on_gpu_)) run_on_gpu = run_on_gpu_
     !
-    DO ikb=1,us2_slots
-       IF (us2_cache(ikb)%npw==npw_) THEN
-          IF (ALL(q_==us2_cache(ikb)%q) .AND. ALL(igk_==us2_cache(ikb)%igk)) THEN
-             vkb_(1:npw_,1:nkb)=us2_cache(ikb)%vkb
-             RETURN
+    ! Projectors also depend on the geometry, basis and pseudopotentials.
+    ! Only opt in for a single fixed geometry in a fresh host process.
+    cache_fixed = .FALSE.
+#if !defined(_OPENACC)
+    CALL get_environment_variable('QE_DCU_FIXED_PROJECTORS',cache_flag,status=cache_status)
+    cache_fixed = .NOT.run_on_gpu .AND. cache_status==0 .AND. cache_flag=='1'
+#endif
+    IF (cache_fixed) THEN
+       DO ikb=1,us2_slots
+          IF (us2_cache(ikb)%npw==npw_) THEN
+             IF (ALL(q_==us2_cache(ikb)%q) .AND. ALL(igk_==us2_cache(ikb)%igk)) THEN
+                vkb_(1:npw_,1:nkb)=us2_cache(ikb)%vkb
+                RETURN
+             END IF
           END IF
-       END IF
-    END DO
+       END DO
+    END IF
     !
     CALL start_clock( 'init_us_2' )
     !
@@ -80,12 +91,14 @@ CONTAINS
     ENDIF
     !$acc end data
     !
-    ikb=us2_next
-    us2_next=MOD(us2_next,us2_slots)+1
-    us2_cache(ikb)%npw=npw_
-    us2_cache(ikb)%q=q_
-    us2_cache(ikb)%igk=igk_
-    us2_cache(ikb)%vkb=vkb_(1:npw_,1:nkb)
+    IF (cache_fixed) THEN
+       ikb=us2_next
+       us2_next=MOD(us2_next,us2_slots)+1
+       us2_cache(ikb)%npw=npw_
+       us2_cache(ikb)%q=q_
+       us2_cache(ikb)%igk=igk_
+       us2_cache(ikb)%vkb=vkb_(1:npw_,1:nkb)
+    END IF
     !
     CALL stop_clock( 'init_us_2' )
     !
