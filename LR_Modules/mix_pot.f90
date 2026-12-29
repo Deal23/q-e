@@ -8,12 +8,29 @@
 !-----------------------------------------------------------------------
 subroutine mix_potential (ndim, vout, vin, alphamix, dr2, tr2, &
      iter, n_iter, file_extension, conv)
+  ! Existing callers use every element for normalization.
+  USE kinds, ONLY : DP
+  implicit none
+  character (len=256) :: file_extension
+  integer :: ndim, iter, n_iter
+  real(DP) :: vout (ndim), vin (ndim), alphamix, dr2, tr2
+  logical :: conv
+  !
+  call mix_potential_counted (ndim, vout, vin, alphamix, dr2, tr2, &
+       iter, n_iter, file_extension, conv, ndim)
+end subroutine mix_potential
+
+!-----------------------------------------------------------------------
+subroutine mix_potential_counted (ndim, vout, vin, alphamix, dr2, tr2, &
+     iter, n_iter, file_extension, conv, nactive)
   !-----------------------------------------------------------------------
   !
   ! Modified Broyden's method for potential/charge density mixing
   !             D.D.Johnson, PRB 38, 12807 (1988)
   ! On input :
   !    ndim      dimension of arrays vout, vin
+  !    nactive   local number of physical real components. The caller
+  !              must zero any padding in vout and vin.
   !    vout      output potential/rho at current iteration
   !    vin       potential/rho at previous iteration
   !    alphamix  mixing factor (0 < alphamix <= 1)
@@ -25,7 +42,7 @@ subroutine mix_potential (ndim, vout, vin, alphamix, dr2, tr2, &
   !                    otherwise keep everything in memory
   !
   ! On output:
-  !    dr2       [(vout-vin)/ndim]^2
+  !    dr2       squared norm of vout-vin divided by sum(nactive)**2
   !    vin       mixed potential
   !    vout      vout-vin
   !    conv      true if dr2.le.tr2
@@ -40,7 +57,7 @@ subroutine mix_potential (ndim, vout, vin, alphamix, dr2, tr2, &
   !   First the dummy variables
   !
   character (len=256) :: file_extension
-  integer :: ndim, iter, n_iter
+  integer :: ndim, iter, n_iter, nactive
   real(DP) :: vout (ndim), vin (ndim), alphamix, dr2, tr2
   logical :: conv
   !
@@ -67,6 +84,7 @@ subroutine mix_potential (ndim, vout, vin, alphamix, dr2, tr2, &
   !
   if (iter < 1) call errore ('mix_potential', 'iter must be positive', 1)
   if (ndim < 1) call errore ('mix_potential', 'ndim must be positive', 3)
+  if (nactive < 0 .or. nactive > ndim) call errore ('mix_potential', 'invalid active size', 4)
   !
   saveonfile = file_extension /= ' '
   !
@@ -75,10 +93,11 @@ subroutine mix_potential (ndim, vout, vin, alphamix, dr2, tr2, &
   enddo
   !
   dr2 = dnrm2 (ndim, vout, 1) **2
-  ndimtot = ndim
+  ndimtot = nactive
   !
   call mp_sum (dr2, intra_bgrp_comm)
   call mp_sum (ndimtot, intra_bgrp_comm)
+  if (ndimtot < 1) call errore ('mix_potential', 'empty global vector', 5)
   !
   dr2 = (sqrt (dr2) / ndimtot) **2
   !
@@ -229,7 +248,7 @@ subroutine mix_potential (ndim, vout, vin, alphamix, dr2, tr2, &
   !
   return
   !
-end subroutine mix_potential
+end subroutine mix_potential_counted
 
 SUBROUTINE setmixout(in1, in2, mix, dvscfout, dbecsum, ndim, flag )
  !
