@@ -142,6 +142,11 @@ iteration restart data. **An interrupted run cannot be resumed with
 this setting.** Leave `ph_io` unset if restart is needed. This switch
 does not change the separate assembly from completed XML below.
 
+For a fresh, scalar USPP calculation on one Linux node, the DCU workers
+can also [share the static Pulay density](#sharing-the-static-pulay-density).
+Set both `ph_io=.true.` and `share_pulay=1` **before** preparing the
+worker inputs. Sharing is off by default.
+
 ```bash
 ph_io=${ph_io:-.false.}
 [[ $ph_io == .true. || $ph_io == .false. ]]
@@ -194,6 +199,14 @@ else
     export QE_DCU_DRHO_STRICT=1 QE_DCU_DRHO_RESIDENT=1 QE_DCU_DRHO_DEFER_END=1
     export QE_PH_CORE_GPU_DOT=1 QE_PH_LDOS_QGM_CACHE=1 QE_PH_QGM_LAZY=1
     export QE_PH_DVLOC_CACHE=1 QE_PH_LDOS_DCU=1 QE_PH_COLLECT_SIZE="$groups"
+    unset QE_PH_SHARE_PRD QE_PRD_PRIVATE_DIR
+    if [[ ${share_pulay:-0} == 1 ]]; then
+      [[ $ph_io == .true. ]] || exit 2
+      QE_PRD_PRIVATE_DIR=$(mktemp -d /dev/shm/qe-pulay.XXXXXXXX)
+      export QE_PRD_PRIVATE_DIR QE_PH_SHARE_PRD=1
+      trap 'rm -f -- "$QE_PRD_PRIVATE_DIR/pulay.building" "$QE_PRD_PRIVATE_DIR/pulay.ready"
+            rmdir -- "$QE_PRD_PRIVATE_DIR"' EXIT
+    fi
     "${step[@]}" "${card[@]}" -n"$groups" -c1 bash -eu -c '
       i=${SLURM_PROCID:?}
       export QE_PH_COLLECT_RANK=$i
@@ -215,6 +228,39 @@ and silent device fallback. Look for `QE_DCU_VLOC executed=`
 in PW, `QE_DCU_CG resident=PASS` and `QE_DCU_GRID executed=drho` in each
 PH log, and one `QE_PH_COLLECT assembled irreps=44` in `ph0.out`.
 Check every reported device and rank count.
+
+### Sharing the static Pulay density
+
+Worker zero computes the static response for **all** displacement modes.
+The other workers can solve their first Sternheimer system independently.
+They need the static density at the first density postprocessing step.
+After publication all workers use the read-only mapping, including the
+cross terms in `drhodvus`. Every worker still computes its local projector
+sums. To disable sharing, leave `share_pulay` unset in the example.
+
+Use a clean CMake build with `QE_DCU_LR_GRID=ON`. Rebuild all callers of
+`dfpt_kernel` after the interface change. The example requires one MPI rank
+per worker, `reduce_io=.true.`, the Gamma collector below, and scalar
+ultrasoft response. Exclude PAW, magnetism, Hubbard corrections, constrained
+DFPT, two chemical potentials and partial-atom calculations.
+
+All workers must have copies of the **same** SCF save directory and the
+same physical input. The mapping checks grid dimensions and displacement
+patterns; it cannot verify the electronic state. Create one fresh, private
+`QE_PRD_PRIVATE_DIR` per launch, visible to all workers on that node.
+Keep this separate from the per-worker `QE_PH_PRD_DIR`. Never reuse it
+across calculations. The example cleans up both possible mapping files
+when the Slurm step exits.
+
+Budget `16 * (nnr + 3*nat) * (3*nat) + 64` bytes of additional shared
+scratch, including the pattern matrix and header. For one million local
+grid points and 66 modes this is about 0.984 GiB. Check `/dev/shm` and
+the allocation's memory limit before launching. Readers wait up to
+about two minutes for the producer. Look for one `PRD committed` in
+`ph0.out` and one `PRD reader rows/columns` in each other worker log.
+Verify the matrix against a separate run without sharing. To test the
+mapping alone on Linux, run `python3 "$QE_SRC/PHonon/check_pulay_map.py"`
+with a C11 compiler on `PATH`.
 
 ### Optional in-process assembly
 
