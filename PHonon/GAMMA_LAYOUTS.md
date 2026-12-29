@@ -38,13 +38,15 @@ control. Discard the timing if the calculation changes.
 
 Use a separate CPU build of QE with MPI, OpenMP and no HIP offload. For
 the DCU, the `dcu` base at `c39086b3` contains the HIP kernels. The example
-below additionally requires the collector in `d76c940d` and the FFTW3
-selector in `3cecc561`. In a clean checkout of the fork with both commits
-available, create a local integration branch:
+also requires the collector (`5dca9917`), its checker (`d76c940d`) and the
+FFTW3 selector (`3cecc561`). Use a fresh checkout of the fork with those
+commits available. Start at the checker commit, which includes its parent
+collector, then apply the selector locally:
 
 ```sh
-git switch -c gamma-example c39086b3
-git cherry-pick d76c940d 3cecc561
+git switch --detach d76c940d
+git cherry-pick --no-commit 3cecc561
+git diff --cached --stat
 git submodule update --init --recursive
 ```
 
@@ -124,7 +126,16 @@ by elapsed time or iteration cost. The last boundary must be `nirr+1`.
 QE uses **inclusive** `last_irr`. Use a private SCF copy and output name
 per group, and the same working directory for all eight collector workers.
 
+For a short run that can start over, set `ph_io=.true.` before this
+block to enable QE's `reduce_io` in the fresh PH solves. This keeps
+intermediate data and mixing history in memory and avoids writing
+iteration restart data. **An interrupted run cannot be resumed with
+this setting.** Leave `ph_io` unset if restart is needed. This switch
+does not change the separate assembly from completed XML below.
+
 ```bash
+ph_io=${ph_io:-.false.}
+[[ $ph_io == .true. || $ph_io == .false. ]]
 groups=$((${#bounds[@]} - 1))
 nirr=$((bounds[groups] - 1))
 ph_input() {
@@ -132,7 +143,7 @@ ph_input() {
 Gamma phonon
 &inputph
  prefix='sample', outdir='./$1/', fildyn='$2',
- trans=.true., recover=$3, ldisp=.false., epsil=.false.,
+ trans=.true., recover=$3, reduce_io=${6:-.false.}, ldisp=.false., epsil=.false.,
  zeu=.false., zue=.false., ldiag=.false., asr=.false.,
  start_irr=$4, last_irr=$5, tr2_ph=1.0d-13,
 /
@@ -142,7 +153,7 @@ EOF
 for ((i=0; i<groups; i++)); do
   mkdir "work$i"
   cp -R tmp/sample.save "work$i/"
-  ph_input "work$i" "part$i.dyn" .false. "${bounds[i]}" "$((bounds[i+1]-1))" >"ph$i.in"
+  ph_input "work$i" "part$i.dyn" .false. "${bounds[i]}" "$((bounds[i+1]-1))" "$ph_io" >"ph$i.in"
 done
 ```
 
@@ -254,3 +265,21 @@ maximum was `2.38e-6` across devices and `1.67e-6` between CPU runs.
 If that tighter limit is required, this configuration has not passed.
 The three DCU runs produced byte-identical charge densities, wavefunctions,
 partial XML and final matrices. Recheck on each new case and software stack.
+
+### Optional I/O setting
+
+In a separate single-DCU comparison, the only change was `reduce_io`
+in the PH workers. We alternated the order (on/off, off/on, on/off).
+
+| `reduce_io` | Full cold starts (s) | Mean (s) | Mean PH (s) | Highest worker RSS |
+|---|---|---:|---:|---:|
+| Default | 135.226, 135.806, 137.343 | 136.125 | 117.421 | 4.70 GiB |
+| `.true.` | 130.498, 132.312, 132.050 | 131.620 | 112.829 | 5.77 GiB |
+
+All three pairs improved, reducing mean elapsed time by **3.31%**.
+PH host CPU time fell from 522 to 479 core-seconds per run. RSS is the
+largest per-process value reported by GNU `time`; size the allocation
+for all workers and scratch space. All six runs reproduced the original
+device charge density, wavefunctions, 45 XML partials and final matrix
+byte for byte. The tighter Cartesian check against the original three
+CPU runs still passed only 3/9 comparisons with `reduce_io` enabled.
