@@ -316,3 +316,28 @@ CPU runs still passed only 3/9 comparisons with `reduce_io` enabled.
 Two further CPU trials using reduced I/O shared their node with other
 workloads and were excluded from timing. The 3.31% improvement compares
 the two DCU configurations; a matched reduced-I/O CPU ratio is unavailable.
+
+### Optional sparse FFT for the response operator
+
+For a single-rank PH worker, set `QE_PH_COLUMN_FFT=1` in its environment
+to try a sparse local-potential transform. Leave it unset for the reference.
+Only the literal `1` enables it. The test configuration uses FP64,
+`QE_DCU_CG=1`, gfx936 and DTK 26.04. The path requires a 72 × 72 × 72
+response grid, a nonempty occupied subspace and at most 36 occupied
+input planes along the third axis. Other cases use the ordinary 3-D plan.
+Keep the physical grid and cutoffs fixed when comparing runs.
+
+The inverse transform packs the occupied planes before the in-plane FFT.
+The last pass multiplies by the potential on the full grid. The forward
+transform computes its final dimension only along columns used in the
+output. Each worker checks the rounding of both transforms on synthetic
+input at first use. A failed check aborts the operator; disable the option
+and start a fresh process. Results may depend on the FFT library and
+compiler. Check all response outputs and work counts against the reference.
+
+With `QE_ENABLE_TEST=ON` and `QE_DCU_CG=ON`, build `qe_dcu_column_check`
+and run it on one visible device with `QE_DCU_RESPONSE_TRACE=1`.
+It compares six pairs of synthetic solves with a known Fourier potential.
+The six `QE_PH_COLUMN_FFT mode=` lines should report `1 1 0 0 0 1` in
+order, including the 37-plane fallback and invalid setting. The ordinary
+CG regression `qe_dcu_cg_check` covers small noncubic grids separately.
