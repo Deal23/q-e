@@ -70,3 +70,35 @@ the singleton layout by up to 0.18085 in partial 33 and 211.2 cm^-1 in the
 signed frequency summary (mode 13). The CPU64 time is a timing baseline
 only. Numerical equivalence to that layout is unresolved. Recheck this
 before using the results for physical conclusions.
+
+## Optional in-process assembly
+
+With `QE_DCU_LR_GRID` compiled, the first PH worker can collect the other
+workers' XML partials before the usual `dynmatrix_new` call. This avoids a
+second initialization of PH. The default path is unchanged when
+`QE_PH_COLLECT_SIZE` is unset or `0`.
+
+1. Create a fresh, private working directory shared by all workers. Use the
+   same prefix, SCF data and physical input in each worker. Assign distinct
+   `outdir` and `fildyn` paths. Keep those directories until all workers exit.
+2. Run one MPI process per worker. Set `QE_PH_COLLECT_SIZE` to the worker
+   count and `QE_PH_COLLECT_RANK` to the zero-based worker index. Set
+   `start_irr` and `last_irr` explicitly in each input. In worker order the
+   ranges must cover `1..nirr` once, without gaps. Use only the single-Gamma
+   configuration described above; exclude Gamma-only electronic shortcuts.
+3. Require every worker to exit successfully. Worker zero uses its own
+   irrep-zero contribution, then reads the remaining partials in increasing
+   order. It checks the displacement patterns and writes the complete
+   matrix to its own `fildyn`. Each peer has a nominal 120 s wait limit.
+   Never reuse the directory: `.ph-collect-*` records are single-use.
+4. For validation, independently run stock CPU recovery using the same XML
+   as described above. Compare the two text `.dyn` outputs:
+
+   ```sh
+   python3 PHonon/check_gamma_collect.py worker0.dyn recovered.dyn
+   ```
+
+   This checks real and imaginary matrix components and signed frequencies
+   to one printed unit (eight and six decimal places, respectively). It
+   does not compare eigenvectors or verify the original SCF. A separate
+   CPU reference remains necessary to check the response calculation.
