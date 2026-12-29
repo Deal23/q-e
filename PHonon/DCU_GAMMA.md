@@ -122,10 +122,32 @@ grep -q 'JOB DONE.' pw.out
 test -s tmp/sample.save/data-file-schema.xml
 ```
 
-Use `QE_DCU_FIXED_PROJECTORS=1` **only** with fixed atoms, cell, G vectors
+Use `QE_DCU_FIXED_PROJECTORS` **only** with fixed atoms, cell, G vectors
 and pseudopotentials in fresh processes. Never enable it for moving ions
 or variable cells. Check SCF convergence, total energy, forces and stress
 before proceeding.
+
+### Optional host projector reuse
+
+Unset `QE_DCU_FIXED_PROJECTORS` to disable the cache. The example uses `1`:
+ordinary host calls to `init_us_2` can populate and read up to 64 entries.
+For a single-threaded PH worker compiled without OpenACC or CUDA, try
+`QE_DCU_FIXED_PROJECTORS=2` in the environment of **ph.x only**. This
+also lets calls with `run_on_gpu_=.true.` read those entries, since the
+projectors are computed on the host in this build. A miss on such a call
+recomputes the projectors without storing or evicting any entry. This
+applies to the host routine even when other operations use HIP.
+
+Both modes check the plane-wave count, projector count, exact k-vector
+bits and ordered G indices. The cache does not check for a change of
+geometry, basis or pseudopotentials. Keep each process on one system and
+avoid concurrent calls. Each populated slot holds `npw * nkb` complex
+values and `npw` indices. Hits restore the zero padding through `npwx`.
+
+From a fresh directory, run `python3 "$QE_SRC/PHonon/check_fixed_projectors.py" "$CPU_BIN"`
+with a CPU build. The test compares the unset, `1` and `2` settings on
+silicon. The `init_us_2` clock counts builds and excludes hits. Check
+the response iterations and output files as well as the full wall time.
 
 ### Partition the irreps
 

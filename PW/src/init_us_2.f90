@@ -36,6 +36,7 @@ CONTAINS
     USE wvfct,        ONLY : npwx
     USE uspp,         ONLY : nkb
     USE fft_base ,    ONLY : dfftp
+    USE iso_fortran_env, ONLY : int64
     !
     IMPLICIT NONE
     !
@@ -54,7 +55,7 @@ CONTAINS
     LOGICAL :: run_on_gpu
     INTEGER :: ikb, cache_status
     CHARACTER(1) :: cache_flag
-    LOGICAL :: cache_fixed
+    LOGICAL :: cache_fixed, read_only
     !
     run_on_gpu = .FALSE.
     IF (PRESENT(run_on_gpu_)) run_on_gpu = run_on_gpu_
@@ -62,15 +63,29 @@ CONTAINS
     ! Projectors also depend on the geometry, basis and pseudopotentials.
     ! Only opt in for a single fixed geometry in a fresh host process.
     cache_fixed = .FALSE.
+    read_only = .FALSE.
 #if !defined(_OPENACC)
     CALL get_environment_variable('QE_DCU_FIXED_PROJECTORS',cache_flag,status=cache_status)
     cache_fixed = .NOT.run_on_gpu .AND. cache_status==0 .AND. cache_flag=='1'
+#if !defined(__CUDA)
+    ! Without OpenACC the request to keep vkb on the device has no effect.
+    ! Mode 2 lets these calls read entries from ordinary host calls, without
+    ! filling or evicting entries when the requested projector is missing.
+    IF (cache_status==0 .AND. cache_flag=='2') THEN
+       cache_fixed = .NOT.run_on_gpu
+       read_only = run_on_gpu
+    END IF
 #endif
-    IF (cache_fixed) THEN
+#endif
+    IF (cache_fixed .OR. read_only) THEN
        DO ikb=1,us2_slots
           IF (us2_cache(ikb)%npw==npw_) THEN
-             IF (ALL(q_==us2_cache(ikb)%q) .AND. ALL(igk_==us2_cache(ikb)%igk)) THEN
+             IF (SIZE(us2_cache(ikb)%vkb,2)/=nkb) CYCLE
+             IF (ALL(TRANSFER(q_,[0_int64])==TRANSFER(us2_cache(ikb)%q,[0_int64])) .AND. &
+                 ALL(igk_==us2_cache(ikb)%igk)) THEN
                 vkb_(1:npw_,1:nkb)=us2_cache(ikb)%vkb
+                ! init_us_2_acc also zeros the unused rows of each column.
+                IF (npw_<npwx) vkb_(npw_+1:npwx,:)=(0.0_DP,0.0_DP)
                 RETURN
              END IF
           END IF
