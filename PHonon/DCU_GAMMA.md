@@ -1,4 +1,9 @@
-# Experimental scalar Gamma response on HIP
+# Experimental scalar Gamma response on HIP: historical checkpoints
+
+**Use the [current CPU and single-DCU guide](GAMMA_LAYOUTS.md) for new runs.**
+The original 64-rank reference stopped early in 12 representations. Its
+timing ratios are withdrawn. The guide explains the diagnosis and how to
+check a fresh reference before timing it.
 
 This is a development record for a single fixed-ion, scalar PBE ultrasoft
 case. It covers one SCF, all 44 irreducible representations at Gamma and
@@ -57,15 +62,14 @@ and execution markers; a build alone does not establish device execution.
   ranks and `recover=.true.` for assembly. Include startup, copies, checks
   and assembly in the cold timer. Never score a partial screen or fallback.
 
-## Measurement limits
+## Historical measurements
 
-Three valid complete runs took 137.1564, 141.1221 and 137.9029 s (mean
-138.7271 s). The fixed 64-core timing was 607.8400 s. The best timing ratio
-was **4.432**. All partials passed the independent CPU eight-singleton
-reference (maximum absolute error <= 1e-5 and maximum RMS <= 1e-7).
-The reported signed frequencies agreed at the printed summary precision.
+The original three runs took 137.1564, 141.1221 and 137.9029 s.
+On rechecking against additional references the first run exceeded the
+partial-matrix tolerance. It is excluded. The following note records the
+discrepancy as observed **before** the convergence audit:
 
-**Open numerical discrepancy:** the 64-core parallel reference differs from
+**Original observation:** the 64-core parallel reference differs from
 the singleton layout by up to 0.18085 in partial 33 and 211.2 cm^-1 in the
 signed frequency summary (mode 13). The CPU64 time is a timing baseline
 only. Numerical equivalence to that layout is unresolved. Recheck this
