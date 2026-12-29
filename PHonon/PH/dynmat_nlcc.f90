@@ -23,9 +23,11 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
   USE uspp,   ONLY : nlcc_any
   USE dv_of_drho_lr,    ONLY : dv_of_drho_xc
   USE control_ph, ONLY: lmultipole
+#ifdef QE_DCU_LR_GRID
   USE qpoint, ONLY: xq
   USE iso_c_binding, ONLY: c_int, c_ptr, c_loc
   USE paw_variables, ONLY: okpaw
+#endif
 
   implicit none
 
@@ -46,6 +48,7 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
   complex(DP) :: dyn1 (3 * nat, 3 * nat)
   ! auxiliary dynamical matrix
   complex(DP), allocatable, TARGET :: drhoc (:), dvaux (:,:)
+#ifdef QE_DCU_LR_GRID
   complex(DP), allocatable, SAVE, TARGET :: core_cache (:,:)
   complex(DP), TARGET :: dots(3*nat)
   real(DP), SAVE :: cache_q(3) = 0.0_DP
@@ -67,6 +70,7 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
        integer(c_int) :: status
      end function qe_dcu_core_dots
   end interface
+#endif
   ! the change of the core
   ! the change of the potential
 
@@ -75,6 +79,7 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
 
   if (.not.nlcc_any) return
 
+#ifdef QE_DCU_LR_GRID
   gpu_dots = .FALSE.
   CALL get_environment_variable('QE_PH_CORE_GPU_DOT', env_value, length=env_length, status=env_status)
   IF (env_status == 0 .AND. env_length == 1 .AND. env_value == '1' .AND. &
@@ -92,6 +97,7 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
         cache_valid = .TRUE.
      END IF
   END IF
+#endif
   allocate (drhoc(  dfftp%nnr))
   allocate (dvaux(  dfftp%nnr, nspin_mag))
 
@@ -106,11 +112,15 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
 !
   do ipert = 1, npe
      mode = imode0 + ipert
+#ifdef QE_DCU_LR_GRID
      IF (gpu_dots) THEN
         drhoc = core_cache(:,mode)
      ELSE
+#endif
         call addcore(u(1, mode), drhoc)
+#ifdef QE_DCU_LR_GRID
      END IF
+#endif
      !
      dvaux(:, :) = (0.d0, 0.d0)
      IF (.NOT. lmultipole) THEN
@@ -119,6 +129,7 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
        CALL dv_of_drho_xc(dvaux, drho = drhop(1, 1, ipert))
      ENDIF
      !
+#ifdef QE_DCU_LR_GRID
      IF (gpu_dots) THEN
         do is = 1, nspin_lsda
            dot_status = qe_dcu_core_dots(c_loc(dvaux(1,is)),int(dfftp%nnr,c_int), &
@@ -129,6 +140,7 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
            enddo
         enddo
      ELSE
+#endif
         mode1 = 0
         do irr = 1, nirr
            do jpert = 1, npert (irr)
@@ -141,7 +153,9 @@ subroutine dynmat_nlcc (imode0, drhop, npe)
               enddo
            enddo
         enddo
+#ifdef QE_DCU_LR_GRID
      END IF
+#endif
   enddo
   !
   ! collect contributions from all r/G points.
