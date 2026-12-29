@@ -67,6 +67,31 @@ site-specific `ROCBLAS_TENSILE_LIBPATH`. Verify your installed libraries
 on the allocated device before timing. Do not copy another site's mask or
 force a physical device index.
 
+### Optional host interpolation for ultrasoft projectors
+
+For an initial CPU check, run
+`python3 "$QE_SRC/PHonon/check_qvan2_shells.py" "$CPU_BIN"` in an empty
+directory. The test uses the bundled silicon ultrasoft pseudopotential
+and two copies of one SCF result. It checks that both host paths ran and
+compares the response iterations, partial XML files and final matrix.
+Use `--launcher` for sites that require a single-rank MPI launcher.
+
+To try the option with eight workers sharing a DCU, start with
+`QE_QVAN2_SHELLS` unset. Add `export QE_QVAN2_SHELLS=1` **inside the PH
+worker subshell**, just before its `srun` command. Leave PW and recovery
+unchanged. Look for `QE_QVAN2_SHELLS newq` and `QE_QVAN2_SHELLS lr` in
+the PH logs. The counts are local to the reporting rank. A successful
+DCU `newq` call takes precedence and skips the host path. OpenACC and
+CUDA builds keep the original interpolation.
+
+The host code reuses a radial interpolation only for identical FP64
+moduli within the current species and call. It checks four recent
+entries, so a radius can occur in the table more than once. The benefit
+depends on the order of G vectors and the number of repeated radii.
+Compare full cold runs with the option unset and set, using the same
+binary and thread counts. Verify the work and outputs before timing a
+larger series.
+
 ## Launch under Slurm
 
 Run CPU and DCU trials in separate allocations. Request one node,
