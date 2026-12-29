@@ -38,6 +38,9 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
   USE becmod,           ONLY : bec_type
   USE gvect,            ONLY : gg
   USE control_ph,       ONLY : lmultipole
+#ifdef QE_DCU_LR_GRID
+  USE dcu_grid_iface,   ONLY : try_dcu_dpot_local
+#endif
   !
   IMPLICIT NONE
   !
@@ -69,6 +72,14 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
   INTEGER :: ip, nnr, itmp
   !!
   complex(DP) , allocatable :: dvlocin (:), aux2 (:)
+#ifdef QE_DCU_LR_GRID
+  logical :: dcu_local_done
+  integer :: env_status, env_length
+  character(len=1) :: env_value
+  complex(DP), allocatable :: dvpsi_dev(:,:)
+  real(DP) :: audit_max
+  integer :: audit_at(2)
+#endif
   !
 #if defined(__CUDA)
   INTEGER, POINTER, DEVICE :: nl_d(:)
@@ -98,7 +109,7 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
   !$acc data create(dvlocin(1:nnr),aux2(1:nnr)) copyout(dvpsi) present(evc,igk_k) deviceptr(nl_d)
   !
   !$acc kernels present(dvlocin, dvpsi)
-  dvlocin(:) = (0.d0, 0.d0)
+  dvlocin = (0.d0, 0.d0)
   dvpsi(:,:) = (0.d0, 0.d0)
   !$acc end kernels
   !
@@ -122,6 +133,29 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
     CALL invfft ('Rho', dvlocin, dffts)
    !$acc end host_data
   ENDIF
+#ifdef QE_DCU_LR_GRID
+  dcu_local_done=.FALSE.
+  CALL get_environment_variable('QE_DCU_DVQPSI',env_value,length=env_length,status=env_status)
+  IF (env_status /= 0 .OR. env_length /= 1 .OR. env_value /= '1') THEN
+     CALL get_environment_variable('QE_DCU_DVQPSI_STRICT',env_value,length=env_length,status=env_status)
+     IF (env_status == 0 .AND. env_length == 1 .AND. env_value == '1') &
+          CALL errore('dvqpsi_us','QE_DCU_DVQPSI_STRICT=1 but QE_DCU_DVQPSI is not 1',1)
+  ELSE IF (.NOT. lmultipole .AND. ikk == ikq) THEN
+     dvpsi(:,:)=(0.d0,0.d0)
+     dcu_local_done=try_dcu_dpot_local(ik,evc,dvlocin,dvpsi)
+     CALL get_environment_variable('QE_DCU_DVQPSI_AUDIT',env_value,length=env_length,status=env_status)
+     IF (env_status == 0 .AND. env_length == 1 .AND. env_value == '1') THEN
+        allocate(dvpsi_dev(size(dvpsi,1),size(dvpsi,2)))
+        dvpsi_dev=dvpsi
+        dcu_local_done=.FALSE.
+     END IF
+  END IF
+  IF (.NOT. dcu_local_done) THEN
+     CALL get_environment_variable('QE_DCU_DVQPSI_STRICT',env_value,length=env_length,status=env_status)
+     IF (env_status == 0 .AND. env_length == 1 .AND. env_value == '1') &
+          CALL errore('dvqpsi_us','device local response declined; CPU fallback forbidden',1)
+  END IF
+  IF (.NOT. dcu_local_done) THEN
   ! Now we compute dV_loc/dtau * psi in real space
   !
   do ibnd = 1, nbnd
@@ -173,6 +207,15 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
         end if
      enddo
   enddo
+#endif
+  END IF
+  IF (allocated(dvpsi_dev)) THEN
+     audit_max=MAXVAL(ABS(dvpsi_dev-dvpsi))
+     audit_at=MAXLOC(ABS(dvpsi_dev-dvpsi))
+     write(*,*) 'QE_DCU_DVQPSI_AUDIT max=',audit_max,' at=',audit_at, &
+          ' host=',dvpsi(audit_at(1),audit_at(2)),' device=',dvpsi_dev(audit_at(1),audit_at(2))
+     call errore('dvqpsi_us','QE_DCU_DVQPSI_AUDIT stop',1)
+  END IF
   !$acc end data
   !
   deallocate (aux2)

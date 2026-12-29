@@ -292,6 +292,9 @@ subroutine dv_of_drho_xc (dv, drho, drhoc)
   USE qpoint,            ONLY : xq
   USE gc_lr,             ONLY : grho, dvxc_rr, dvxc_sr, dvxc_ss, dvxc_s
   USE eqv,               ONLY : dmuxc
+#ifdef QE_DCU_LR_GRID
+  USE dcu_grid_iface,    ONLY : try_dcu_dgradcorr
+#endif
 
   IMPLICIT NONE
   COMPLEX(DP), INTENT(INOUT) :: dv(dfftp%nnr, nspin_mag)
@@ -304,6 +307,7 @@ subroutine dv_of_drho_xc (dv, drho, drhoc)
 
   INTEGER :: ir, is, is1
   ! counter on r vectors
+  LOGICAL :: dgrad_done
   ! counter on spin polarizations
   REAL(DP) :: fac
   ! fac: 1 / nspin_lsda
@@ -362,12 +366,19 @@ subroutine dv_of_drho_xc (dv, drho, drhoc)
   !
 
   if ( xclib_dft_is('gradient') ) THEN
-     !$acc update self(dv,drhotot)     
+     !$acc update self(dv,drhotot)
      if (nlcc_any) rho%of_r(:, 1) = rho%of_r(:, 1) + rho_core (:)
      !
-     call dgradcorr(dfftp, rho%of_r, grho, dvxc_rr, &
-                    dvxc_sr, dvxc_ss, dvxc_s, xq, drhotot, &
-                    nspin_mag, nspin_gga, g, dv) 
+     dgrad_done=.FALSE.
+#ifdef QE_DCU_LR_GRID
+     dgrad_done=try_dcu_dgradcorr(dv(:,1),drhotot(:,1),rho%of_r(:,1),grho(:,:,1), &
+          dvxc_rr(:,1,1),dvxc_sr(:,1,1),dvxc_ss(:,1,1),dvxc_s(:,1,1),xq,g)
+#endif
+     IF (.NOT. dgrad_done) THEN
+        call dgradcorr(dfftp, rho%of_r, grho, dvxc_rr, &
+                       dvxc_sr, dvxc_ss, dvxc_s, xq, drhotot, &
+                       nspin_mag, nspin_gga, g, dv)
+     END IF
      !
      if ( dft_is_nonlocc() )  call dnonloccorr(rho%of_r, drhotot, xq, dv)
      !     

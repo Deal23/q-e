@@ -45,6 +45,58 @@ __global__ void scatter(int n, int volume, const int *map, const Z *x, Z *grid)
     return;
 }
 
+__global__ void validate_coefficients(int count, int volume, int n, int k, int nkb,
+                                      const double *v, const double *t, const double *d,
+                                      const double *q, const Z *basis, const Z *ev, int *fault)
+{
+    const size_t i = size_t(blockIdx.x)*threads + threadIdx.x;
+    if (i >= size_t(count)) return;
+    bool bad = i < size_t(volume) && !isfinite(v[i]);
+    if (i < size_t(n) && (!isfinite(t[i]) || t[i] < 0.0)) bad = true;
+    if (i < size_t(nkb)*nkb && (!isfinite(d[i]) || (q && !isfinite(q[i])))) bad = true;
+    if (i < size_t(n)*nkb) {
+        const Z b = basis[i];
+        if (!isfinite(b.x) || !isfinite(b.y)) bad = true;
+    }
+    if (i < size_t(n)*k) {
+        const Z u = ev[i];
+        if (!isfinite(u.x) || !isfinite(u.y)) bad = true;
+    }
+    if (bad) atomicExch(fault, 1);
+    return;
+}
+
+struct DirectionSlot { int band, previous; double beta; };
+static_assert(sizeof(DirectionSlot) == 16 && alignof(DirectionSlot) == 8,
+              "DirectionSlot must match the scalar PCG Slot ABI");
+
+// Exact copy of the accepted form_direction arithmetic, with the accepted
+// sparse scatter folded into the same pass.  The full-grid memset stays separate.
+__global__ void form_direction_scatter(int n, int volume, const int *map, int first,
+                                       const DirectionSlot *selection, const Z *g,
+                                       const double *diag, const double *e,
+                                       const Z *previous, Z *packed, double *shifts,
+                                       Z *grid)
+{
+    const size_t i = size_t(blockIdx.x)*threads + threadIdx.x;
+    if (i >= size_t(n)) return;
+    const int col = blockIdx.y;
+    const DirectionSlot slot = selection[col];
+    const size_t j = size_t(slot.band)*n+i;
+    const Z r = g[j];
+    const double d = diag[j];
+    Z h{-(d*r.x), -(d*r.y)};
+    if (!first) {
+        const Z old = previous[size_t(slot.previous)*n+i];
+        h.x += slot.beta*old.x;
+        h.y += slot.beta*old.y;
+    }
+    packed[size_t(col)*n+i] = h;
+    grid[size_t(col)*volume+map[i]-1] = h;
+    if (i == 0) shifts[col] = e[slot.band];
+    return;
+}
+
 __global__ void multiply_v(int volume, const double *v, Z *grid)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -243,9 +295,9 @@ struct Problem {
     bool overlap = false, short_products = false;
     std::uint64_t direct_kernels = 0;
     double alpha = 0.0;
-    Z *grid{}, *basis{}, *coeff{}, *weighted{};
+    Z *grid{}, *sparse{}, *recip{}, *basis{}, *coeff{}, *weighted{};
     double *v{}, *t{}, *d{}, *q{};
-    int *map{};
+    int *map{}, *fault{};
     std::uint64_t calls = 0, fft_execs = 0, apply_gemms = 0;
 #ifdef QE_DCU_DAVIDSON
     bool hs_eligible = false, hs_owned = false, hs_failed = false;
@@ -255,6 +307,8 @@ struct Problem {
     void bind(Arena &a)
     {
         grid = a.take<Z>(volume, tile);
+        sparse = a.take<Z>(volume, tile);
+        recip = a.take<Z>(volume, tile);
         basis = a.take<Z>(n, nproj); // one matrix [B,U], no gap between blocks
         coeff = a.take<Z>(nproj, tile);
         weighted = a.take<Z>(nproj, tile);
@@ -263,6 +317,7 @@ struct Problem {
         d = a.take<double>(nkb, nkb);
         q = a.take<double>(overlap ? nkb : 0, nkb);
         map = a.take<int>(n);
+        fault = a.take<int>(1);
         return;
     }
 };
@@ -279,6 +334,7 @@ struct Cache {
     std::array<int, 3> shape{};
     std::array<hipfftHandle, max_tile> plans{};
     std::array<size_t, max_tile> work_sizes{};
+    hipStream_t fft_stream{};
     std::vector<std::uint64_t> seen;
 #ifdef QE_DCU_DAVIDSON
     // Opaque, never-dereferenced lease cookie. A stale H/S caller must not
@@ -289,34 +345,26 @@ struct Cache {
 
     hipfftHandle prepare_fft(std::array<int, 3> dims)
     {
-#ifdef QE_DCU_DAVIDSON
         return prepare_fft(dims, p.tile);
     }
     hipfftHandle prepare_fft(std::array<int, 3> dims, int batch)
     {
-#endif
+        if (batch < 1 || batch > p.tile)
+            fail("FFT batch outside [1,tile]");
         // A previous lease has already synchronized before we replan or grow.
         if (shape != dims) {
             for (auto &h : plans) if (h) { CHECK(hipfftDestroy(h)); h = {}; }
             work_sizes.fill(0);
             shape = dims;
         }
-#ifdef QE_DCU_DAVIDSON
+        // One cached plan per exact batch count; begin still prepares tile.
         const int i = batch-1;
-#else
-        const int i = p.tile-1;
-#endif
         auto &h = plans[i];
         if (!h) {
             CHECK(hipfftCreate(&h));
             CHECK(hipfftSetAutoAllocation(h, 0));
-#ifdef QE_DCU_DAVIDSON
             CHECK(hipfftMakePlanMany(h, 3, dims.data(), dims.data(), 1, p.volume,
                                      dims.data(), 1, p.volume, HIPFFT_Z2Z, batch, &work_sizes[i]));
-#else
-            CHECK(hipfftMakePlanMany(h, 3, dims.data(), dims.data(), 1, p.volume,
-                                     dims.data(), 1, p.volume, HIPFFT_Z2Z, p.tile, &work_sizes[i]));
-#endif
             // A shared work area may already be in use by earlier enqueued
             // tiles. Never free/reallocate it underneath those tiles.
             if (work.ptr && work_sizes[i] > work.capacity)
@@ -327,8 +375,14 @@ struct Cache {
             } else if (work_sizes[i]) {
                 CHECK(hipfftSetWorkArea(h, work.ptr));
             }
+            CHECK(hipfftSetStream(h, p.stream));
         }
-        CHECK(hipfftSetStream(h, p.stream));
+        // Problem.stream is fixed for a lease.  Rebind cached plans only when
+        // a later lease actually changes streams, not once per apply tile.
+        if (fft_stream != p.stream) {
+            for (auto &plan : plans) if (plan) CHECK(hipfftSetStream(plan, p.stream));
+            fft_stream = p.stream;
+        }
         return h;
     }
     void prepare_blas()
@@ -483,6 +537,9 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
     Arena arena{static_cast<char *>(c.slab.ptr)};
     p.bind(arena);
     const auto t2 = Clock::now();
+    // The sparse input keeps its zero complement because both FFTs are
+    // out-of-place.  Clear it once per lease, not once per operator apply.
+    CHECK(hipMemsetAsync(p.sparse, 0, size_t(p.volume)*p.tile*sizeof(Z), p.stream));
     p.fft = c.prepare_fft({nz, ny, nx}); // Fortran x index is contiguous
     const auto t3 = Clock::now();
     const char *opt = std::getenv("QE_DCU_SHORT_PROJ");
@@ -503,9 +560,19 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
     if (p.k) {
         Z *u0 = p.basis + size_t(p.n)*p.nkb;
         upload_columns(u0, ev, p.n, lda, p.k, p.stream);
+    }
+    CHECK(hipMemsetAsync(p.fault, 0, sizeof(int), p.stream));
+    const int validation_count = int(std::max({size_t(p.volume), size_t(p.n)*p.nkb,
+                                                size_t(p.n)*p.k, size_t(p.nkb)*p.nkb}));
+    validate_coefficients<<<1+(validation_count-1)/threads, threads, 0, p.stream>>>(
+        validation_count, p.volume, p.n, p.k, p.nkb, p.v, p.t, p.d, p.q, p.basis,
+        p.basis + size_t(p.n)*p.nkb, p.fault);
+    check(hipGetLastError(), "validate_coefficients launch");
+    if (p.k && p.overlap) {
+        Z *u0 = p.basis + size_t(p.n)*p.nkb;
         // U = E + B Q (B^H E): only the first nkb columns are the basis here.
         // These setup GEMMs and the Q kernel view scratch with pitch nkb, not nproj.
-        if (p.overlap) for (int first = 0; first < p.k;) {
+        for (int first = 0; first < p.k;) {
             const int live = std::min(p.tile, p.k-first);
             Z *u = u0 + size_t(first)*p.n;
             project(c, p.n, p.nkb, live, p.basis, u, p.coeff, setup_gemms);
@@ -514,7 +581,10 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
             first += live;
         }
     }
+    int coefficient_fault = 0;
+    CHECK(hipMemcpyAsync(&coefficient_fault, p.fault, sizeof(int), hipMemcpyDeviceToHost, p.stream));
     CHECK(hipStreamSynchronize(p.stream)); // all begin inputs can be reused by the host now
+    if (coefficient_fault) fail("nonfinite or negative operator coefficient");
     const auto t4 = Clock::now();
     if (!c.traced_begin && trace_enabled()) {
         hipDeviceProp_t dev{};
@@ -545,20 +615,48 @@ void apply_tile(Cache &c, int live, const Z *x, const double *e, Z *out)
         weight(p, p.nproj, live, p.d, p.q, e);
     }
 
-    // Clear both the sparse complement and padded final lanes; never access a
-    // dummy column of a caller buffer. Both hipFFT transforms are unscaled.
-    CHECK(hipMemsetAsync(p.grid, 0, size_t(p.tile)*p.volume*sizeof(Z), p.stream));
+    // Keep the sparse input and both dense FFT extents separate.  The input
+    // complement remains zero across applies, eliminating the full-grid clear.
+    const hipfftHandle fft = c.prepare_fft(c.shape, live);
     const dim3 pw = blocks(p.n, live);
-    scatter<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, x, p.grid);
+    scatter<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, x, p.sparse);
     check(hipGetLastError(), "scatter launch");
-    CHECK(hipfftExecZ2Z(p.fft, p.grid, p.grid, HIPFFT_BACKWARD));
+    CHECK(hipfftExecZ2Z(fft, p.sparse, p.grid, HIPFFT_BACKWARD));
     multiply_v<<<blocks(p.volume, live), threads, 0, p.stream>>>(p.volume, p.v, p.grid);
     check(hipGetLastError(), "multiply_v launch");
-    CHECK(hipfftExecZ2Z(p.fft, p.grid, p.grid, HIPFFT_FORWARD));
-    gather_kinetic<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, e, x, p.grid, 1.0/p.volume, out);
+    CHECK(hipfftExecZ2Z(fft, p.grid, p.recip, HIPFFT_FORWARD));
+    gather_kinetic<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, e, x, p.recip, 1.0/p.volume, out);
     check(hipGetLastError(), "gather_kinetic launch");
 
     if (p.nproj) expand(c, p.n, p.nproj, live, p.basis, p.weighted, out, p.apply_gemms);
+    p.fft_execs += 2;
+    return;
+}
+
+void apply_direction_tile(Cache &c, int live, const Z *g, const double *diag,
+                          const double *e, const Z *previous,
+                          const DirectionSlot *selection, int first,
+                          Z *direction, double *shifts, Z *applied)
+{
+    Problem &p = c.p;
+    const hipfftHandle fft = c.prepare_fft(c.shape, live);
+    const dim3 pw = blocks(p.n, live);
+    form_direction_scatter<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, first,
+                                                         selection, g, diag, e, previous,
+                                                         direction, shifts, p.sparse);
+    check(hipGetLastError(), "form_direction_scatter launch");
+    if (p.nproj) {
+        project(c, p.n, p.nproj, live, p.basis, direction, p.coeff, p.apply_gemms);
+        weight(p, p.nproj, live, p.d, p.q, shifts);
+    }
+    CHECK(hipfftExecZ2Z(fft, p.sparse, p.grid, HIPFFT_BACKWARD));
+    multiply_v<<<blocks(p.volume, live), threads, 0, p.stream>>>(p.volume, p.v, p.grid);
+    check(hipGetLastError(), "multiply_v launch");
+    CHECK(hipfftExecZ2Z(fft, p.grid, p.recip, HIPFFT_FORWARD));
+    gather_kinetic<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, shifts,
+                                                 direction, p.recip, 1.0/p.volume, applied);
+    check(hipGetLastError(), "gather_kinetic launch");
+    if (p.nproj) expand(c, p.n, p.nproj, live, p.basis, p.weighted, applied, p.apply_gemms);
     p.fft_execs += 2;
     return;
 }
@@ -701,6 +799,72 @@ extern "C" int qe_dcu_op_apply(void *ctx, int m, const void *x_d, const double *
         }
         ++p.calls;
         return 0; // asynchronous; the solver can immediately enqueue dependent work
+    });
+}
+
+
+extern "C" int qe_dcu_op_apply_direction(void *ctx, int m, const void *g_d,
+                                         const double *diag_d, const double *e_d,
+                                         const void *previous_d,
+                                         const void *selection_d, int first,
+                                         void *direction_d, double *shifts_d,
+                                         void *applied_d)
+{
+    return entry([&](Cache &c) {
+#ifdef QE_DCU_DAVIDSON
+        if (!c.active || ctx != c.owner()) return error("apply direction outside active solve");
+        if (c.p.hs_owned) return error("cannot mix direction apply with H/S in one lease");
+#else
+        if (!c.active || ctx != &c) return error("apply direction outside active solve");
+#endif
+        Problem &p = c.p;
+        if (m < 0 || m > p.bands) fail("direction apply band count outside [0,max_bands]");
+        if (!m || !p.n) return 0;
+        if (!g_d || !diag_d || !e_d || !previous_d || !selection_d || !direction_d ||
+            !shifts_d || !applied_d) fail("null direction apply buffer");
+        if (first != 0 && first != 1) fail("direction first flag must be 0 or 1");
+        const size_t bytes = size_t(p.n)*m*sizeof(Z);
+        if (direction_d != applied_d && intersects(direction_d, bytes, applied_d, bytes))
+            fail("overlapping direction/applied panels");
+        if (intersects(previous_d, bytes, direction_d, bytes))
+            fail("overlapping previous/direction panels");
+        for (int offset = 0; offset < m;) {
+            const int live = std::min(p.tile, m-offset);
+            const size_t off = size_t(offset)*p.n;
+            apply_direction_tile(c, live, static_cast<const Z *>(g_d), diag_d, e_d,
+                                 static_cast<const Z *>(previous_d)+off,
+                                 static_cast<const DirectionSlot *>(selection_d)+offset,
+                                 first, static_cast<Z *>(direction_d)+off, shifts_d+offset,
+                                 static_cast<Z *>(applied_d)+off);
+            offset += live;
+        }
+        ++p.calls;
+        return 0;
+    });
+}
+
+extern "C" int qe_dcu_op_project(void *ctx, int m, const void *x_d, void *c_d)
+{
+    return entry([&](Cache &c) {
+#ifdef QE_DCU_DAVIDSON
+        if (!c.active || ctx != c.owner()) return error("project outside active solve");
+        if (c.p.hs_owned) return error("cannot mix projection with H/S in one lease");
+#else
+        if (!c.active || ctx != &c) return error("project outside active solve");
+#endif
+        Problem &p = c.p;
+        if (m < 0 || m > p.bands) fail("project band count outside [0,max_bands]");
+        if (!m || !p.n || !p.nkb) return 0;
+        if (!x_d || !c_d) fail("null project device buffer");
+        const size_t xb = size_t(p.n)*m*sizeof(Z), cb = size_t(p.nkb)*m*sizeof(Z);
+        if (intersects(x_d, xb, c_d, cb)) fail("overlapping project buffers");
+        for (int first = 0; first < m;) {
+            const int live = std::min(p.tile, m-first);
+            project(c, p.n, p.nkb, live, p.basis, static_cast<const Z *>(x_d)+size_t(first)*p.n,
+                    static_cast<Z *>(c_d)+size_t(first)*p.nkb, p.apply_gemms);
+            first += live;
+        }
+        return 0;
     });
 }
 

@@ -45,6 +45,10 @@ subroutine dvanqq
   USE eqv,        ONLY : vlocq
   USE qpoint,     ONLY : eigqts, xq
   USE control_lr, ONLY : lgamma, rec_code_read
+#if defined(QE_DCU_LR_GRID)
+   USE qrad_mod, ONLY : tab_qrad
+   USE dcu_grid_iface, ONLY : try_dcu_dvanqq_pair, try_dcu_dvanqq_batch
+#endif
 
   implicit none
   !
@@ -65,23 +69,39 @@ subroutine dvanqq
 
   complex(DP) :: fact, fact1,z9aux(9)
   complex(DP), allocatable :: aux1 (:), aux2 (:),&
-       aux3 (:), aux5 (:), aux35(:,:), veff (:,:), sk(:)
+       aux3 (:), aux5 (:), aux35(:,:), veff (:,:), sk(:,:), veffg(:,:,:)
   ! work space
   complex(DP), allocatable, target :: qgm(:)
   ! the augmentation function at G
   complex(DP), pointer :: qgmq (:)
   ! the augmentation function at q+G
+#if defined(QE_DCU_LR_GRID)
+  complex(DP), allocatable :: phase(:,:), z9a(:,:,:), z9b(:,:)
+  integer, allocatable :: nb_list(:)
+  logical :: device_pair, device_batch
+  integer :: il, ntb_nat, ipair, ntb_pairs
+  logical :: device_refresh
+ logical :: lazy_qgm
+ integer :: qgm_skipped_pairs, lazy_length, lazy_status
+ character :: lazy_flag
+#endif
 
   if (.not.okvan) return
 
   if (rec_code_read >= -20) return
 
   call start_clock ('dvanqq')
+#if defined(QE_DCU_LR_GRID)
+  lazy_qgm = .FALSE.
+  CALL get_environment_variable('QE_PH_QGM_LAZY',lazy_flag,length=lazy_length,status=lazy_status)
+  IF (lazy_status == 0 .AND. lazy_length == 1 .AND. lazy_flag == '1') lazy_qgm = .TRUE.
+  IF (lazy_qgm .AND. .NOT.lgamma) &
+     CALL errore('dvanqq','strict lazy qgm requires Gamma; no CPU fallback',1)
+#endif
   int1(:,:,:,:,:) = (0.d0, 0.d0)
   int2(:,:,:,:,:) = (0.d0, 0.d0)
   int4(:,:,:,:,:) = (0.d0, 0.d0)
   int5(:,:,:,:,:) = (0.d0, 0.d0)
-  allocate (sk  (  ngm))
   allocate (aux1(  ngm))
   allocate(aux35(9,128))
   allocate (qmodg( ngm))
@@ -119,6 +139,7 @@ subroutine dvanqq
   !   we start by computing the FT of the effective potential
   !
   allocate (veff ( dfftp%nnr , nspin_mag))
+  allocate (veffg(9, ngm, nspin_mag))
   do is = 1, nspin_mag
      if (nspin_mag.ne.4.or.is==1) then
         do ir = 1, dfftp%nnr
@@ -132,25 +153,148 @@ subroutine dvanqq
      CALL fwfft ('Rho', veff (:, is), dfftp)
   enddo
   !
+  !   Precompute the atom-only part of the local-potential structure factor.
+  !
+  allocate (sk(ngm, nat_l))
+  do na_l = 1, nat_l
+     if (nat_l < nat ) then
+        na = atomo_l(na_l)
+     else
+        na = na_l
+     end if
+     nta = ityp (na)
+     do ig = 1, ngm
+        sk(ig,na_l) = vlocq(ig,nta) * eigts1(mill(1,ig), na) &
+                                     * eigts2(mill(2,ig), na) &
+                                     * eigts3(mill(3,ig), na)
+     enddo
+  enddo
+#if defined(QE_DCU_LR_GRID)
+  ALLOCATE(phase(ngm,nat), nb_list(nat), z9a(9,nat,nat*MAXVAL(nh)*(MAXVAL(nh)+1)/2), &
+           z9b(9,nat*MAXVAL(nh)*(MAXVAL(nh)+1)/2))
+  DO nb = 1, nat
+     DO ig = 1, ngm
+        phase(ig,nb) = eigts1(mill(1,ig),nb) * eigts2(mill(2,ig),nb) * &
+                       eigts3(mill(3,ig),nb)
+     END DO
+  END DO
+#endif
+  !
+  !   Precompute the veff*g symmetric tensor once for each spin and G.
+  !
+  do is = 1, nspin_mag
+     do ig = 1, ngm
+        veffg(1:3,ig,is) = conjg(veff(dfftp%nl(ig),is)) * g(1:3,ig)
+        veffg(4:6,ig,is) = veffg(1,ig,is) * g(1:3,ig)
+        veffg(7:8,ig,is) = veffg(2,ig,is) * g(2:3,ig)
+        veffg(9,ig,is)   = veffg(3,ig,is) * g(3,ig)
+     enddo
+  enddo
+  !
   !     We compute here four of the five integrals needed in the phonon
   !
   fact1 = CMPLX(0.d0, - tpiba * omega,kind=DP)
+#if defined(QE_DCU_LR_GRID)
+  device_refresh=.TRUE.
+#endif
   !
   do ntb = 1, ntyp
      if (upf(ntb)%tvanp ) then
+#if defined(QE_DCU_LR_GRID)
+        ntb_nat = 0
+        DO nb = 1, nat
+           IF (ityp(nb) == ntb) THEN
+              ntb_nat = ntb_nat + 1
+              nb_list(ntb_nat) = nb
+           END IF
+        END DO
+        device_batch=.FALSE.
+        ntb_pairs=nh(ntb)*(nh(ntb)+1)/2
+        IF (nat_l == nat) device_batch=try_dcu_dvanqq_batch(ngm,nat,ntb,ntb_nat,nb_list, &
+             qmodg,ylmk0,tab_qrad,phase,sk,veffg,g,xq,z9a,z9b,device_refresh)
+        IF (lazy_qgm) THEN
+           IF (.NOT.device_batch) &
+              CALL errore('dvanqq','strict lazy qgm requires successful DCU batch; no CPU fallback',1)
+           qgm_skipped_pairs=nh(ntb)*(nh(ntb)+1)/2
+           WRITE(*,'(A,I0,A,I0)') 'QE_PH_QGM_LAZY dvanqq skipped_qgm_pairs=', &
+                qgm_skipped_pairs,' ntb=',ntb
+        ENDIF
+#endif
         do ih = 1, nh (ntb)
            do jh = ih, nh (ntb)
               ijh = ijtoh(ih,jh,ntb) 
               !
               !    compute the augmentation function
               !
-              call qvan2 (ngm, ih, jh, ntb, qmodg, omega, qgm, ylmk0)
+#if defined(QE_DCU_LR_GRID)
+              IF (device_batch) THEN
+                 ipair=(ih-1)*(nh(ntb)+1)-ih*(ih-1)/2+jh-ih+1
+                 DO il=1,ntb_nat
+                    nb=nb_list(il)
+                    DO na=1,nat
+                       fact=eigqts(na)*CONJG(eigqts(nb))
+                       z9aux(:)=z9a(:,na,il+ntb_nat*(ipair-1))
+                       z9aux(4:9)=CONJG(fact)*tpiba2*omega*z9aux(4:9)
+                       int2(ih,jh,1:3,na,nb)=CONJG(z9aux(1:3))*fact*fact1
+                       z9aux(1:3)=z9aux(4:6)
+                       z9aux(4)=z9aux(2); z9aux(5:6)=z9aux(7:8)
+                       z9aux(7)=z9aux(3); z9aux(8)=z9aux(6)
+                       CALL zcopy(9,z9aux(1),1,int5(ijh,1,1,na,nb),SIZE(int5,1))
+                    END DO
+                 END DO
+                 DO il=1,ntb_nat
+                    nb=nb_list(il)
+                    z9aux(:)=z9b(:,il+ntb_nat*(ipair-1))
+                    z9aux(4:9)=-tpiba2*omega*z9aux(4:9)
+                    int1(ih,jh,1:3,nb,1)=-fact1*CONJG(z9aux(1:3))
+                    z9aux(1:3)=z9aux(4:6)
+                    z9aux(4)=z9aux(2); z9aux(5:6)=z9aux(7:8)
+                    z9aux(7)=z9aux(3); z9aux(8)=z9aux(6)
+                    CALL zcopy(9,z9aux(1),1,int4(ijh,1,1,nb,1),SIZE(int4,1))
+                 END DO
+              ELSE
+#endif
+#if defined(QE_DCU_LR_GRID)
+               IF (device_batch .AND. lazy_qgm) THEN
+                  ! The DCU batch consumes qmod/ylm/sk, never qgm.
+                  CONTINUE
+               ENDIF
+#endif
+               call qvan2 (ngm, ih, jh, ntb, qmodg, omega, qgm, ylmk0)
               !
               if (.not.lgamma) call qvan2 (ngm, ih, jh, ntb, qmod, omega, qgmq, ylmkq)
               !
               !     NB: for this integral the moving atom and the atom of Q
               !     do not necessarily coincide
               !
+#if defined(QE_DCU_LR_GRID)
+              device_pair = .FALSE.
+              IF (nat_l == nat) device_pair = try_dcu_dvanqq_pair(ngm,nat,ntb_nat,nb_list, &
+                   qgm,phase,sk,veffg,g,xq,z9a,z9b)
+              IF (device_pair) THEN
+                 DO il = 1, ntb_nat
+                    nb = nb_list(il)
+                    DO na_l = 1, nat
+                       na = na_l
+                       fact = eigqts(na) * CONJG(eigqts(nb))
+                       z9aux(:) = z9a(:,na,il)
+                       z9aux(4:9) = CONJG(fact)*tpiba2*omega*z9aux(4:9)
+                       int2(ih,jh,1:3,na,nb) = CONJG(z9aux(1:3))*fact*fact1
+                       z9aux(1:3)=z9aux(4:6)
+                       z9aux(4)=z9aux(2); z9aux(5:6)=z9aux(7:8)
+                       z9aux(7)=z9aux(3); z9aux(8)=z9aux(6)
+                       CALL zcopy(9,z9aux(1),1,int5(ijh,1,1,na,nb),SIZE(int5,1))
+                    END DO
+                    z9aux(:) = z9b(:,il)
+                    z9aux(4:9) = -tpiba2*omega*z9aux(4:9)
+                    int1(ih,jh,1:3,nb,1) = -fact1*CONJG(z9aux(1:3))
+                    z9aux(1:3)=z9aux(4:6)
+                    z9aux(4)=z9aux(2); z9aux(5:6)=z9aux(7:8)
+                    z9aux(7)=z9aux(3); z9aux(8)=z9aux(6)
+                    CALL zcopy(9,z9aux(1),1,int4(ijh,1,1,nb,1),SIZE(int4,1))
+                 END DO
+              ELSE
+#endif
               do nb = 1, nat
                  if (ityp (nb) == ntb) then
                     do ig = 1, ngm
@@ -158,6 +302,7 @@ subroutine dvanqq
                                              * eigts2 (mill(2,ig), nb) &
                                              * eigts3 (mill(3,ig), nb)
                     enddo
+                    !$omp parallel do default(shared) private(na_l,na,fact,z9aux,aux35,ig,i)
                     do na_l = 1, nat_l
                        if (nat_l < nat ) then 
                           na = atomo_l(na_l) 
@@ -168,22 +313,13 @@ subroutine dvanqq
                        !
                        !    nb is the atom of the augmentation function
                        !
-                       nta = ityp (na)
-                       !  
-                       do ig=1, ngm
-                          sk(ig)=  vlocq(ig,nta) * eigts1(mill(1,ig), na) &
-                                                 * eigts2(mill(2,ig), na) &
-                                                 * eigts3(mill(3,ig), na)
-                       enddo
-                       ! 
                        ! FIXME: replace zgemv with zgemm
                        !
                        z9aux(:) = (0._dp, 0._dp)
-                       !$omp parallel do default(shared) private(ig,aux35,i) reduction(+:z9aux)
                        do ig = 1, ngm, 128
                           ! Batch computation in aux35
                           do i = 1, min(128, ngm-ig+1)
-                             aux35(1:3,i) = conjg(sk(ig+i-1)) * (g(1:3,ig+i-1) + xq (1:3))
+                             aux35(1:3,i) = conjg(sk(ig+i-1,na_l)) * (g(1:3,ig+i-1) + xq (1:3))
                              aux35(4:6,i) = aux35(1,i) *  (g(1:3,ig+i-1) + xq (1:3))
                              aux35(7:8,i) = aux35(2,i) *  (g(2:3,ig+i-1) + xq (2:3))
                              aux35(9,i)   = aux35(3,i) *  (g(3,ig+i-1) + xq (3))
@@ -202,9 +338,9 @@ subroutine dvanqq
                        z9aux(7)   = z9aux(3)
                        z9aux(8)   = z9aux(6)
                        !
-                       call zcopy(9, z9aux(1),1, int5(ijh,1,1,na,nb), size(int5,1)) 
-                       !
+                       call zcopy(9, z9aux(1),1, int5(ijh,1,1,na,nb), size(int5,1))
                     enddo
+                    !$omp end parallel do
                     if (.not.lgamma) then
                        do ig = 1, ngm
                           aux1 (ig) = qgm (ig) * eigts1 (mill(1,ig), nb) &
@@ -214,15 +350,9 @@ subroutine dvanqq
                     endif
                     do is = 1, nspin_mag
                        z9aux(:) = (0._dp, 0._dp)
-                       !$omp parallel do default(shared) private(ig,aux35,i) reduction(+:z9aux)
                        do ig = 1, ngm, 128
-                          ! Batch computation in aux35
-                          do i = 1, min(128, ngm-ig+1)
-                             aux35(1:3,i) = conjg(veff (dfftp%nl (ig+i-1), is)) * g (1:3, ig+i-1)
-                             aux35(4:6,i) = aux35(1,i) * g(1:3,ig+i-1)
-                             aux35(7:8,i) = aux35(2,i) * g(2:3,ig+i-1)
-                             aux35(9,i)   = aux35(3,i) * g(3,ig+i-1) 
-                          end do
+                          ! Copy the precomputed veff*g tensor for this batch.
+                          aux35(:,1:min(128,ngm-ig+1)) = veffg(:,ig:min(ig+127,ngm),is)
                           ! Compute batch zgemv contribution
                           call zgemv('N', 9, min(128, ngm-ig+1), cmplx(1._dp, 0._dp,kind=dp), &
                                      aux35, 9, aux1(ig), 1, cmplx(1._dp, 0._dp,kind=dp), z9aux, 1)
@@ -241,6 +371,10 @@ subroutine dvanqq
                     enddo
                  endif
               enddo
+#if defined(QE_DCU_LR_GRID)
+              END IF
+              END IF
+#endif
            enddo
         enddo
         do ih = 1, nh (ntb)
@@ -311,6 +445,11 @@ subroutine dvanqq
   !      enddo
   !      call stop_ph(.true.)
   deallocate (veff)
+  deallocate (veffg)
+  deallocate (sk)
+#if defined(QE_DCU_LR_GRID)
+  deallocate (phase, nb_list, z9a, z9b)
+#endif
   if (.not.lgamma) then
      deallocate(qgmq)
      deallocate (qmod)
@@ -321,7 +460,6 @@ subroutine dvanqq
   deallocate (qmodg)
   deallocate(aux35)
   deallocate (aux1)
-  deallocate (sk)
 
   call stop_clock ('dvanqq')
   return

@@ -50,6 +50,15 @@ subroutine addcore (uact, drhoc)
   !
   CALL start_clock('addcore')
   !
+  ! Without NLCC the exact result is zero. Avoid allocating the FFT map and
+  ! round-tripping a full complex grid through the device for every mode.
+  !
+  IF (.NOT.nlcc_any) THEN
+     drhoc(:) = (0.d0, 0.d0)
+     CALL stop_clock('addcore')
+     RETURN
+  END IF
+  !
   ! compute the derivative of the core charge  along the given mode
   !
   nnp = dfftp%nnr

@@ -231,10 +231,14 @@ SUBROUTINE solve_linter (irr, imode0, dfpt_data)
   ! a phonon perturbation. So we do not compute the core charge perturbation.
   !
   IF (.NOT. lmultipole) THEN
-     ALLOCATE(dfpt_data%drhoc(dfftp%nnr, npe))
-     DO ipert = 1, npe
-        CALL addcore(u(1, imode0+ipert), dfpt_data%drhoc(1, ipert))
-     ENDDO
+     ! With no nonlinear core correction the exact core-charge perturbation
+     ! is zero. Leave drhoc unallocated instead of materializing zero grids.
+     IF (nlcc_any) THEN
+        ALLOCATE(dfpt_data%drhoc(dfftp%nnr, npe))
+        DO ipert = 1, npe
+           CALL addcore(u(1, imode0+ipert), dfpt_data%drhoc(1, ipert))
+        ENDDO
+     END IF
      !
      ! Set Pulay correction terms
      !

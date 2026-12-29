@@ -206,21 +206,22 @@ bool overlap(const void *p, size_t np, const void *q, size_t nq)
 }
 
 struct Work {
-    Z *x, *g, *p, *ap;
+    Z *x, *g, *p, *ap, *bec;
     double *diag, *e, *eu;
     Slot *selection;
     Norm *report;
-    Work(void *slab, size_t words, int nb) :
-        x(static_cast<Z *>(slab)), g(x+words), p(g+words), ap(p+words),
-        diag(reinterpret_cast<double *>(ap+words)), e(diag+words), eu(e+nb),
+    Work(void *slab, size_t words, int nb, int nkb) :
+        x(static_cast<Z *>(slab)), g(x+words), p(g+words), ap(p+words), bec(ap+words),
+        diag(reinterpret_cast<double *>(bec+size_t(nkb)*nb)), e(diag+words), eu(e+nb),
         selection(reinterpret_cast<Slot *>(eu+nb)), report(reinterpret_cast<Norm *>(selection+nb)) {}
 
-    static size_t bytes(size_t words, int nb) {
+    static size_t bytes(size_t words, int nb, int nkb) {
         static_assert(alignof(Slot) <= alignof(double) && alignof(Norm) <= alignof(double), "slab alignment");
         const size_t waves = product(words, 4*sizeof(Z)+sizeof(double));
         const size_t bands = product(size_t(nb), 2*sizeof(double)+sizeof(Slot)+sizeof(Norm));
-        if (waves > byte_limit-bands) fail("workspace extent overflows");
-        return waves+bands;
+        const size_t becs = product(product(size_t(nkb), size_t(nb)), sizeof(Z));
+        if (waves > byte_limit-bands || waves+bands > byte_limit-becs) fail("workspace extent overflows");
+        return waves+bands+becs;
     }
 };
 
@@ -320,10 +321,10 @@ void copy_columns(void *dst, size_t dp, const void *src, size_t sp, size_t width
     return;
 }
 
-Result solve(Cache &c, void *ctx, int lda, int n, int nb, const double *e, const double *hdiag,
-             const void *rhs, void *x, double ethr, int maxter, bool measure)
+Result solve(Cache &c, void *ctx, int lda, int n, int nb, int nkb, const double *e, const double *hdiag,
+             const void *rhs, void *x, void *dbecq, double ethr, int maxter, bool measure)
 {
-    Work d(c.slab, size_t(n)*nb, nb);
+    Work d(c.slab, size_t(n)*nb, nb, nkb);
     const auto s = c.stream;
     const size_t width = size_t(n)*sizeof(Z), pitch = size_t(lda)*sizeof(Z);
     copy_columns(d.x, width, x, pitch, width, nb, hipMemcpyHostToDevice, s);
@@ -377,12 +378,12 @@ Result solve(Cache &c, void *ctx, int lda, int n, int nb, const double *e, const
         HIP_CHECK(hipMemcpyAsync(d.selection, c.slots.data(), bytes, hipMemcpyHostToDevice, s));
         result.ctrl_h2d += bytes;
         const dim3 grid(1+(unsigned(n)-1)/threads, std::min(unsigned(m), unsigned(c.prop.maxGridSize[1])));
-        form_direction<<<grid, threads, 0, s>>>(n, m, iter == 1, d.selection, d.g, d.diag, d.e, d.p, d.ap, d.eu);
-        check(hipGetLastError(), "form_direction launch");
-        // One stream: AFTER packing, the old direction storage can be used
-        // for A*h. Only active columns go through the FFTs and projectors.
+        // The operator forms the direction and scatters it in one pass.  The
+        // old direction panel is then reused for A*h; swap restores the accepted
+        // h=d.p, A*h=d.ap convention for take_step and the next iteration.
+        check_op(qe_dcu_op_apply_direction(ctx, m, d.g, d.diag, d.e, d.p, d.selection,
+                                           iter == 1, d.ap, d.eu, d.p), "direction op_apply");
         std::swap(d.p, d.ap);
-        check_op(qe_dcu_op_apply(ctx, m, d.p, d.eu, d.ap), "direction op_apply");
         ++result.operators; result.op_columns += m;
         take_step<<<m, threads, 0, s>>>(n, d.selection, d.p, d.ap, d.x, d.g, d.diag, d.report);
         check(hipGetLastError(), "take_step launch");
@@ -391,6 +392,10 @@ Result solve(Cache &c, void *ctx, int lda, int n, int nb, const double *e, const
         receive_norms(m, iter);
     }
     result.kter = static_cast<int>(kter_eff); // truncate as in the Fortran assignment
+    if (dbecq && nkb) {
+        check_op(qe_dcu_op_project(ctx, nb, d.x, d.bec), "final beta projection");
+        HIP_CHECK(hipMemcpyAsync(dbecq, d.bec, size_t(nkb)*nb*sizeof(Z), hipMemcpyDeviceToHost, s));
+    }
     copy_columns(x, pitch, d.x, width, width, nb, hipMemcpyDeviceToHost, s);
     HIP_CHECK(hipStreamSynchronize(s));
     return result;
@@ -401,7 +406,7 @@ extern "C" int qe_dcu_cgsolve(int nx, int ny, int nz, int lda, int n, int nb, in
                               const int *map1, const double *v, const double *t, const void *beta,
                               const double *dmat, const double *qmat, const void *ev, double alpha,
                               const double *e, const double *hdiag, const void *rhs, void *x,
-                              double ethr, int maxter, int *kter, int *conv, double *anorm)
+                              double ethr, int maxter, int *kter, int *conv, double *anorm, void *dbecq)
 {
     try {
         static Cache c;
@@ -418,7 +423,13 @@ extern "C" int qe_dcu_cgsolve(int nx, int ny, int nz, int lda, int n, int nb, in
         if (!x || !rhs || !hdiag || !e) fail("null PCG array");
         const size_t extent = product(product(size_t(lda), size_t(nb)), sizeof(Z));
         if (overlap(x, extent, rhs, extent)) fail("x and rhs must be disjoint");
-        const size_t need = Work::bytes(product(size_t(n), size_t(nb)), nb);
+        if (dbecq && nkb) {
+            const size_t becbytes = product(product(size_t(nkb), size_t(nb)), sizeof(Z));
+            if (overlap(dbecq, becbytes, x, extent) || overlap(dbecq, becbytes, rhs, extent) ||
+                overlap(dbecq, becbytes, kter, sizeof(*kter)) || overlap(dbecq, becbytes, conv, sizeof(*conv)) ||
+                overlap(dbecq, becbytes, anorm, sizeof(*anorm))) fail("dbecq aliases solver input/output");
+        }
+        const size_t need = Work::bytes(product(size_t(n), size_t(nb)), nb, nkb);
         for (int b = 0; b < nb; ++b) if (!std::isfinite(e[b])) fail("nonfinite band shift");
 
         if (c.poisoned) fail("backend unavailable after failed stream/context cleanup");
@@ -432,7 +443,7 @@ extern "C" int qe_dcu_cgsolve(int nx, int ny, int nz, int lda, int n, int nb, in
             check_op(qe_dcu_op_begin(&ctx, c.stream, nx, ny, nz, lda, n, nb, k, nkb, map1, v, t,
                                      beta, dmat, qmat, ev, alpha), "op_begin");
             if (!ctx) fail("op_begin returned a null context");
-            const Result r = solve(c, ctx, lda, n, nb, e, hdiag, rhs, x, ethr, maxter, measure);
+            const Result r = solve(c, ctx, lda, n, nb, nkb, e, hdiag, rhs, x, dbecq, ethr, maxter, measure);
             void *finished = ctx;
             ctx = nullptr; // exactly one end for each successful begin
             const int rc = qe_dcu_op_end(finished);

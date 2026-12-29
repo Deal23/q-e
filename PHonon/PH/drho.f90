@@ -34,7 +34,7 @@ subroutine drho
   USE uspp,       ONLY : okvan, nkb
   USE wvfct,      ONLY : nbnd
   USE paw_variables,    ONLY : okpaw
-  USE control_ph, ONLY : all_done
+  USE control_ph, ONLY : all_done, lmultipole
   USE lrus,       ONLY : becp1
   USE qpoint,     ONLY : nksq
   USE control_lr, ONLY : lgamma, rec_code_read
@@ -49,6 +49,9 @@ subroutine drho
   USE mp,         ONLY : mp_sum
   USE becmod,     ONLY : bec_type, allocate_bec_type, deallocate_bec_type
   USE fft_interfaces, ONLY : fft_interpolate
+#ifdef QE_DCU_LR_GRID
+  USE dcu_grid_iface, ONLY : try_dcu_dvlocall, try_dcu_drho_end, try_dcu_drho_pending
+#endif
 
   implicit none
 
@@ -65,12 +68,15 @@ subroutine drho
   ! counter on coordinates
 
   real(DP), allocatable :: wgg (:,:,:)
+#ifdef QE_DCU_LR_GRID
+  logical :: dcu_dvlocall, dcu_resident
+#endif
   ! the weight of each point
 
 
   complex(DP) :: wdyn (3 * nat, 3 * nat)
   type (bec_type), pointer :: becq(:), alpq(:,:)
-  complex(DP), allocatable :: dvlocin (:), drhous (:,:,:),&
+  complex(DP), allocatable :: dvlocin (:), dvlocall (:,:), drhous (:,:,:),&
        drhoust (:,:,:), dbecsum(:,:,:,:), dbecsum_nc(:,:,:,:,:)
   ! auxiliary to store bec at k+q
   ! auxiliary to store alphap at
@@ -160,18 +166,40 @@ subroutine drho
 
   wdyn (:,:) = (0.d0, 0.d0)
   nrstot = dffts%nr1 * dffts%nr2 * dffts%nr3
+  ! The fixed-wavefunction local-potential contraction is a dense FP64
+  ! matrix product. Keep the original no-conjugation transpose semantics,
+  ! but replace 66*66 scalar dot products with one BLAS call per spin.
+  allocate (dvlocall(dffts%nnr,3*nat))
+#ifdef QE_DCU_LR_GRID
+  dcu_resident = try_dcu_drho_pending()
+  IF (dcu_resident) THEN
+     dcu_dvlocall = try_dcu_dvlocall(lmultipole, u, dvlocall, wdyn)
+     CALL try_dcu_drho_end(drhous)
+  ELSE
+     dcu_dvlocall = try_dcu_dvlocall(lmultipole, u, dvlocall)
+  END IF
+  IF (.NOT. dcu_dvlocall) THEN
+#endif
   do nu_i = 1, 3 * nat
      call compute_dvloc (u(1, nu_i), .FALSE., dvlocin)
-     do nu_j = 1, 3 * nat
-        do is = 1, nspin_lsda
-        ! FIXME: use zgemm instead of dot_product
-           wdyn (nu_j, nu_i) = wdyn (nu_j, nu_i) + &
-                dot_product (drhous(1:dffts%nnr,is,nu_j), dvlocin) * &
-                omega / DBLE (nrstot)
-        enddo
-     enddo
-
+     dvlocall(:,nu_i) = dvlocin
   enddo
+#ifdef QE_DCU_LR_GRID
+  END IF
+#endif
+#ifdef QE_DCU_LR_GRID
+  IF (.NOT. dcu_dvlocall .OR. .NOT. dcu_resident) THEN
+#endif
+  DO is = 1, nspin_lsda
+     call zgemm ('T', 'N', 3*nat, 3*nat, dffts%nnr, &
+          CMPLX(omega/DBLE(nrstot),0.0_DP,kind=DP), &
+          drhous(:,:,is), dffts%nnr*nspin_mag, dvlocall, dffts%nnr, &
+          CMPLX(1.0_DP,0.0_DP,kind=DP), wdyn, 3*nat)
+  enddo
+#ifdef QE_DCU_LR_GRID
+  END IF
+#endif
+  deallocate (dvlocall)
   !
   ! collect contributions from all pools (sum over k-points)
   !

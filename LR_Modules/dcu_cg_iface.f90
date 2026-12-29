@@ -10,21 +10,21 @@ MODULE dcu_cg_iface
 
    INTERFACE
       FUNCTION dcu_cgsolve(nx, ny, nz, lda, n, nb, k, nkb, map1, v, t, beta, dmat, qmat, &
-                           ev, alpha, e, hdiag, rhs, x, ethr, maxter, kter, conv, anorm) &
+                           ev, alpha, e, hdiag, rhs, x, ethr, maxter, kter, conv, anorm, dbecq) &
                            BIND(C, NAME='qe_dcu_cgsolve') RESULT(status)
          IMPORT :: c_int, c_double, c_ptr
          INTEGER(c_int), VALUE :: nx, ny, nz, lda, n, nb, k, nkb, maxter
          INTEGER(c_int), INTENT(IN) :: map1(*)
          REAL(c_double), VALUE :: alpha, ethr
          REAL(c_double), INTENT(IN) :: v(*), t(*), dmat(*), qmat(*), e(*), hdiag(*)
-         TYPE(c_ptr), VALUE :: beta, ev, rhs, x
+         TYPE(c_ptr), VALUE :: beta, ev, rhs, x, dbecq
          INTEGER(c_int), INTENT(OUT) :: kter, conv
          REAL(c_double), INTENT(OUT) :: anorm
          INTEGER(c_int) :: status
       END FUNCTION
    END INTERFACE
 CONTAINS
-   LOGICAL FUNCTION try_dcu_cgsolve(ikk, ikq, time_reversed, exclude_hubbard, hdiag, rhs, x, &
+   LOGICAL FUNCTION try_dcu_cgsolve(ikk, ikq, time_reversed, exclude_hubbard, hdiag, rhs, x, dbecq, &
                                     ethr, kter, conv, anorm) RESULT(done)
       USE control_lr, ONLY : nbnd_occ, alpha_pv
       USE eqv, ONLY : evq
@@ -41,6 +41,7 @@ CONTAINS
       REAL(dp), INTENT(IN), CONTIGUOUS :: hdiag(:,:)
       COMPLEX(dp), INTENT(IN), CONTIGUOUS, TARGET :: rhs(:,:)
       COMPLEX(dp), INTENT(INOUT), CONTIGUOUS :: x(:,:)
+      COMPLEX(dp), INTENT(OUT), CONTIGUOUS, TARGET, OPTIONAL :: dbecq(:,:)
       REAL(dp), INTENT(IN) :: ethr
       ! INOUT: even the scalar results remain untouched on a declined call.
       INTEGER, INTENT(INOUT) :: kter
@@ -55,7 +56,7 @@ CONTAINS
       LOGICAL, ALLOCATABLE :: seen(:)
       REAL(dp), ALLOCATABLE :: dmat(:,:), qmat(:,:)
       COMPLEX(dp), ALLOCATABLE, TARGET :: x_trial(:,:)
-      TYPE(c_ptr) :: beta
+      TYPE(c_ptr) :: beta, bec_ptr
 
       done = .FALSE.
       CALL get_environment_variable('QE_DCU_CG', flag, length=length, status=ierr)
@@ -89,13 +90,12 @@ CONTAINS
       IF (SIZE(vrs,1) < dffts%nnr .OR. SIZE(vrs,2) < current_spin) RETURN
       IF (.NOT. ieee_is_finite(ethr) .OR. .NOT. ieee_is_finite(alpha_pv)) RETURN
       IF (ethr <= 0.0_dp .OR. alpha_pv < 0.0_dp) RETURN
-      IF (.NOT. ALL(ieee_is_finite(vrs(1:dffts%nnr,current_spin)))) RETURN
-      IF (.NOT. ALL(ieee_is_finite(g2kin(1:n))) .OR. .NOT. ALL(ieee_is_finite(et(1:nb,ikk)))) RETURN
-      IF (ANY(g2kin(1:n) < 0.0_dp) .OR. .NOT. ALL(finite_z(evq(1:n,1:k)))) RETURN
+      IF (.NOT. ALL(ieee_is_finite(et(1:nb,ikk)))) RETURN
+      ! V, T, beta, D and Q finiteness is checked on the device after upload,
+      ! before any setup GEMM; the existing setup barrier returns the fault flag.
       ! PCG's initial_residual checks every active x, A*x-rhs and hdiag in-stream;
-      ! each take_step checks the updated x and residual. No extra host pass over
-      ! these columns. Unlike x/rhs, the operator coefficients themselves do not
-      ! have in-stream finiteness checks, so validate V, T, E and beta explicitly.
+      ! each take_step checks the updated x and residual.  The device setup
+      ! validates V, T, beta, D and Q before any setup GEMM.
       ! The host CG takes residual dots over npwx. Nonzero RHS padding would
       ! change its stopping test, but is never uploaded by the resident solver.
       IF (.NOT. ALL(finite_z(rhs(n+1:,1:nb)))) RETURN
@@ -139,16 +139,25 @@ CONTAINS
       END IF
       x_trial(1:n,:) = x(1:n,1:nb)
       x_trial(n+1:,:) = (0.0_dp,0.0_dp)
+      bec_ptr = c_null_ptr
+      IF (PRESENT(dbecq)) THEN
+         IF (SIZE(dbecq,1) < nkb .OR. SIZE(dbecq,2) < nb .OR. .NOT. IS_CONTIGUOUS(dbecq)) RETURN
+         IF (nkb > 0) bec_ptr = c_loc(dbecq(1,1))
+      END IF
       status = dcu_cgsolve(INT(dffts%nr1,c_int), INT(dffts%nr2,c_int), INT(dffts%nr3,c_int), &
                            INT(npwx,c_int), INT(n,c_int), INT(nb,c_int), INT(k,c_int), INT(nkb,c_int), &
                            map1, vrs(:,current_spin), g2kin, beta, dmat, qmat, c_loc(evq(1,1)), alpha_pv, &
                            et(:,ikk), hdiag, c_loc(rhs(1,1)), c_loc(x_trial(1,1)), ethr, maxter, &
-                           kter_out, conv_out, norm_out)
+                           kter_out, conv_out, norm_out, bec_ptr)
       IF (status /= 0) CALL errore('try_dcu_cgsolve','resident solver failed; no CPU replay',1)
       IF (kter_out < 1 .OR. kter_out > maxter .OR. (conv_out /= 0 .AND. conv_out /= 1) .OR. &
           .NOT. ieee_is_finite(norm_out)) CALL errore('try_dcu_cgsolve','invalid resident solver result',1)
       IF (norm_out < 0.0_dp .OR. (conv_out == 1 .AND. norm_out >= ethr) .OR. &
           .NOT. ALL(finite_z(x_trial(1:n,:)))) CALL errore('try_dcu_cgsolve','invalid resident solution',1)
+          IF (PRESENT(dbecq) .AND. nkb > 0) THEN
+             IF (.NOT. ALL(finite_z(dbecq(1:nkb,1:nb)))) &
+                CALL errore('try_dcu_cgsolve','invalid resident beta projection',1)
+          END IF
       ! ch_psi_all leaves current_k at k+q. The temporary use_bgrp_in_hpsi
       ! change in cgsolve_all never escapes that routine; no H/S callback here needs it.
       current_k = ikq
@@ -213,8 +222,10 @@ CONTAINS
       USE mp, ONLY : mp_size
       USE mp_bands, ONLY : nbgrp, nproc_bgrp, intra_bgrp_comm, inter_bgrp_comm, ntask_groups
       ok = .FALSE.
-      IF (nbgrp /= 1 .OR. nproc_bgrp /= 1 .OR. ntask_groups /= 1) RETURN
-      IF (mp_size(intra_bgrp_comm) /= 1 .OR. mp_size(inter_bgrp_comm) /= 1) RETURN
+      ! K-point parallelism may use several one-rank task groups. The resident
+      ! solver needs a complete local band/FFT slab, not a single global rank.
+      IF (nbgrp /= 1 .OR. nproc_bgrp /= 1) RETURN
+      IF (mp_size(intra_bgrp_comm) /= 1) RETURN
       IF (d%lpara .OR. d%lgamma .OR. d%has_task_groups .OR. d%nproc /= 1) RETURN
       IF (d%nproc2 /= 1 .OR. d%nproc3 /= 1 .OR. d%my_nr2p /= d%nr2 .OR. d%my_nr3p /= d%nr3) RETURN
       IF (d%nr1 /= d%nr1x .OR. d%nr2 /= d%nr2x .OR. d%nr3 /= d%nr3x) RETURN
@@ -241,7 +252,6 @@ CONTAINS
          IF (.NOT. ALLOCATED(vkb) .OR. .NOT. ALLOCATED(deeq)) RETURN
          IF (SIZE(vkb,1) /= npwx .OR. SIZE(vkb,2) < nkb) RETURN
          IF (MIN(SIZE(deeq,1),SIZE(deeq,2)) < nhm .OR. SIZE(deeq,3) < nat .OR. SIZE(deeq,4) < current_spin) RETURN
-         IF (.NOT. ALL(finite_z(vkb(1:n,1:nkb)))) RETURN
       END IF
       IF (okvan) THEN
          IF (nkb == 0 .OR. .NOT. ALLOCATED(qq_at)) RETURN
@@ -267,9 +277,7 @@ CONTAINS
             IF (ofsbeta(na) /= ofs .OR. m > nkb-ofs) RETURN
             ofs = ofs + m
             IF (m == 0) CYCLE
-            IF (.NOT. ALL(ieee_is_finite(deeq(1:m,1:m,na,current_spin)))) RETURN
             IF (upf(nt)%tvanp) THEN
-               IF (.NOT. ALL(ieee_is_finite(qq_at(1:m,1:m,na)))) RETURN
                ! U=S*evq gives U U^H = S evq evq^H S precisely for Hermitian S.
                IF (ANY(qq_at(1:m,1:m,na) /= TRANSPOSE(qq_at(1:m,1:m,na)))) RETURN
             END IF

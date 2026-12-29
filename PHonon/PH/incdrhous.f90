@@ -31,6 +31,10 @@ subroutine incdrhous( drhos, weight, ik, dbecsum, evcr, wgg, becq, &
   USE qpoint,    ONLY : nksq, ikqs, ikks
   USE eqv,       ONLY : evq, dpsi
   USE control_lr, ONLY: nbnd_occ
+#ifdef QE_DCU_LR_GRID
+  USE wavefunctions, ONLY : evc
+  USE dcu_grid_iface, ONLY : try_dcu_drho_step
+#endif
 
   implicit none
 
@@ -68,6 +72,12 @@ subroutine incdrhous( drhos, weight, ik, dbecsum, evcr, wgg, becq, &
   integer :: ibnd, jbnd, nt, na, mu, ih, jh, ikb, jkb, ijkb0, &
        startb, lastb, ipol, ikk, ir, ig, npwq, ikq
   ! counters
+
+#ifdef QE_DCU_LR_GRID
+  logical :: dcu_done, dcu_strict
+  integer :: env_status, env_length
+  character(len=1) :: env_value
+#endif
 
   call start_clock ('incdrhous')
   allocate (dpsir( dffts%nnr))
@@ -120,6 +130,19 @@ subroutine incdrhous( drhos, weight, ik, dbecsum, evcr, wgg, becq, &
      call zgemm('N','T',npwq,nbnd_occ(ikk),nbnd,(1.d0,0.d0), &
                 evq,size(evq,1),ps1,size(ps1,1),(0.d0,0.d0),dpsi,size(dpsi,1))
   endif
+
+#ifdef QE_DCU_LR_GRID
+  dcu_done = try_dcu_drho_step(ik, 1, nbnd_occ(ikk), evc, dpsi, wgt, drhos, mode)
+  IF (.NOT. dcu_done) THEN
+     dcu_strict = .FALSE.
+     CALL get_environment_variable('QE_DCU_DRHO_STRICT', env_value, &
+                                  length=env_length, status=env_status)
+     IF (env_status == 0 .AND. env_length == 1) dcu_strict = env_value == '1'
+     IF (dcu_strict) CALL errore('incdrhous', &
+          'QE_DCU_DRHO_STRICT=1 but try_dcu_drho declined; CPU fallback forbidden', 1)
+  END IF
+  IF (.NOT. dcu_done) THEN
+#endif
   do ibnd = 1, nbnd_occ (ikk)
      dpsir(:) = (0.d0, 0.d0)
      do ig = 1, npwq
@@ -131,6 +154,9 @@ subroutine incdrhous( drhos, weight, ik, dbecsum, evcr, wgg, becq, &
      enddo
   enddo
 
+#ifdef QE_DCU_LR_GRID
+  END IF
+#endif
   call addusdbec (ik, weight, dpsi, dbecsum)
   deallocate (ps1)
   deallocate (dpsir)

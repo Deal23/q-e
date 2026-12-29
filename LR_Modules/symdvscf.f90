@@ -24,6 +24,9 @@ subroutine symdvscf (dvtosym, dfft)
   USE noncollin_module, ONLY : nspin_lsda, nspin_mag
   USE control_lr,   ONLY : lgamma
   USE lr_symm_base, ONLY : minus_q, irotmq, nsymq, gi, gimq, lr_npert, upert, upert_mq
+#if defined(QE_DCU_LR_GRID)
+  USE dcu_grid_iface, ONLY : try_dcu_symdvscf
+#endif
   !
   implicit none
   !
@@ -36,6 +39,7 @@ subroutine symdvscf (dvtosym, dfft)
   !
   integer :: ftau(3,nsymq), s_scaled(3,3,nsymq)
   integer :: is, ri, rj, rk, i, j, k, ipert, jpert, isym
+  logical :: device_done
   !  counters
   real(DP) :: gf(3), n(3)
   !  temp variables
@@ -124,6 +128,16 @@ subroutine symdvscf (dvtosym, dfft)
   enddo
   
   do is = 1, nspin_lsda
+     device_done = .FALSE.
+#if defined(QE_DCU_LR_GRID)
+     device_done = try_dcu_symdvscf(dvtosym(:,:,:,is,:), dvsym, &
+          dfft%nr1, dfft%nr2, dfft%nr3, dfft%nr1x, dfft%nr2x, dfft%nr3x, &
+          lr_npert, nsymq, s_scaled, ftau, t_rev, upert)
+#endif
+     IF (device_done) THEN
+        dvtosym(:,:,:,is,:) = dvsym
+        CYCLE
+     END IF
      dvsym(:,:,:,:) = (0.d0, 0.d0)
      do isym = 1, nsymq
         phase (isym) = (1.d0, 0.d0)

@@ -66,7 +66,7 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    USE wvfct,                 ONLY : nbnd, npwx, et
    USE wavefunctions,         ONLY : evc
    USE noncollin_module,      ONLY : noncolin, domag, npol, nspin_mag
-   USE uspp,                  ONLY : vkb
+   USE uspp,                  ONLY : vkb, nkb
    USE uspp_param,            ONLY : nhm
    USE uspp_init,             ONLY : init_us_2
    USE ldaU,                  ONLY : lda_plus_u
@@ -133,6 +133,10 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    !! temporary storage used in apply_dpot_bands
    COMPLEX(DP) , ALLOCATABLE :: dvpsi_copy(:, :)
    !! copy of dvpsi. Used for cDFPT.
+#if defined(QE_DCU_CG)
+    COMPLEX(DP), ALLOCATABLE :: dbecq(:,:)
+    LOGICAL :: dcu_solved
+#endif
    !
    EXTERNAL ch_psi_all, cg_psi
    !! functions passed to cgsolve_all
@@ -140,6 +144,8 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    LOGICAL, SAVE :: reported_dcu_cg = .FALSE.
    CHARACTER :: dcu_trace
    INTEGER :: trace_status
+   CHARACTER :: dcu_strict
+   INTEGER :: strict_status, strict_length
 #endif
    !
    ! Initialization
@@ -155,6 +161,9 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    !
    ALLOCATE(h_diag(npwx*npol, nbnd))
    ALLOCATE(aux2(npwx*npol, nbnd))
+#if defined(QE_DCU_CG)
+    ALLOCATE(dbecq(MAX(1,nkb),nbnd))
+#endif
    IF (cdfpt) ALLOCATE(dvpsi_copy(npwx*npol, nbnd))
    h_diag = 0.d0
    aux2 = (0.d0, 0.d0)
@@ -275,8 +284,10 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
          !
 #if defined(QE_DCU_CG)
          ! Only this static operator is implemented, not arbitrary cgsolve_all callbacks.
+         dcu_solved = .FALSE.
          IF (try_dcu_cgsolve(ikk, ikq, time_reversed, exclude_hubbard_, h_diag, &
-                            dvpsi, dpsi, thresh, num_iter, conv_root, anorm)) THEN
+                            dvpsi, dpsi, dbecq, thresh, num_iter, conv_root, anorm)) THEN
+                               dcu_solved = .TRUE.
             IF (conv_root .AND. ionode .AND. .NOT. reported_dcu_cg) THEN
                CALL get_environment_variable('QE_DCU_CG_TRACE', dcu_trace, status=trace_status)
                IF (trace_status == 0 .AND. dcu_trace == '1') &
@@ -284,6 +295,9 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
                reported_dcu_cg = .TRUE.
             END IF
          ELSE
+            CALL get_environment_variable('QE_DCU_CG_STRICT', dcu_strict, length=strict_length, status=strict_status)
+            IF (strict_status == 0 .AND. strict_length == 1 .AND. dcu_strict == '1') &
+               CALL errore('sternheimer_kernel', 'DCU CG declined under strict mode; no CPU fallback', 1)
 #endif
             ! TODO: should nbnd_occ(ikk) be nbnd_occ(ikmk)?
             CALL cgsolve_all(ch_psi_all, cg_psi, et(1, ikmk), dvpsi, dpsi, h_diag, &
@@ -315,8 +329,17 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
             CALL incdrhoscf_nc(drhoout(1,1,ipert), wk(ikk), ik, &
                                dbecsum_nc(1,1,1,1,ipert), dpsi, rsign)
          ELSE
-            CALL incdrhoscf(drhoout(1,current_spin,ipert), wk(ikk), &
-                            ik, dbecsum(1,1,current_spin,ipert), dpsi)
+#if defined(QE_DCU_CG)
+            IF (dcu_solved) THEN
+               CALL incdrhoscf(drhoout(1,current_spin,ipert), wk(ikk), ik, &
+                               dbecsum(1,1,current_spin,ipert), dpsi, dbecq=dbecq)
+            ELSE
+#endif
+               CALL incdrhoscf(drhoout(1,current_spin,ipert), wk(ikk), &
+                               ik, dbecsum(1,1,current_spin,ipert), dpsi)
+#if defined(QE_DCU_CG)
+            END IF
+#endif
          ENDIF
       ENDDO ! ipert
    ENDDO ! ik
@@ -333,6 +356,9 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    !
    DEALLOCATE(aux2)
    DEALLOCATE(h_diag)
+#if defined(QE_DCU_CG)
+    DEALLOCATE(dbecq)
+#endif
    IF (cdfpt) DEALLOCATE(dvpsi_copy)
    !
    CALL stop_clock("sth_kernel")

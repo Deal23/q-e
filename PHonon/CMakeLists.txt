@@ -219,6 +219,14 @@ target_link_libraries(qe_phonon_ph
         qe_fox
         qe_xclib)
 
+if(QE_DCU_LR_GRID)
+    # addusddens_pulay calls the ordered HIP accumulator directly.  qe_pw may
+    # already propagate this library, but the direct edge makes ph.x's symbol
+    # requirement explicit without affecting CPU-only builds.
+    target_compile_definitions(qe_phonon_ph PRIVATE QE_DCU_LR_GRID)
+    target_link_libraries(qe_phonon_ph PRIVATE qe_pw_dcu_vloc)
+endif()
+
 qe_add_library(qe_phonon_phaux ${src_phaux})
 target_link_libraries(qe_phonon_phaux
     PRIVATE

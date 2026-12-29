@@ -18,7 +18,7 @@ extern "C" int qe_dcu_cgsolve(int nx, int ny, int nz, int lda, int n, int nb, in
                               const int *map1, const double *v, const double *t, const void *beta,
                               const double *dmat, const double *qmat, const void *ev, double alpha,
                               const double *e, const double *hdiag, const void *rhs, void *x,
-                              double ethr, int maxter, int *kter, int *conv, double *anorm);
+                              double ethr, int maxter, int *kter, int *conv, double *anorm, void *dbecq);
 
 namespace {
 using Z = std::complex<double>;
@@ -38,6 +38,7 @@ struct Data {
     std::array<double, max_nb + guard> e;
     std::array<double, lda*max_nb + guard> hdiag;
     std::array<Z, lda*max_nb + guard> rhs, x;
+    std::array<Z, max_nkb*max_nb + guard> bec;
 };
 using Col = std::array<Z, n>;
 using Matrix = std::array<Col, n>; // oracle only: [row][column], never passed to QE
@@ -199,7 +200,7 @@ int invoke(Data &a, Shape s, int pitch, int maxter, Output &out)
     return qe_dcu_cgsolve(nx, ny, nz, pitch, n, s.nb, s.k, s.nkb, a.map.data(), a.v.data(),
                           a.t.data(), a.beta.data(), a.d.data(), a.q.data(), a.ev.data(), alpha,
                           a.e.data(), a.hdiag.data(), a.rhs.data(), a.x.data(), ethr, maxter,
-                          &out.kter, &out.conv, &out.anorm);
+                          &out.kter, &out.conv, &out.anorm, a.bec.data());
 }
 
 enum class Mode { solve, columns, limited };
@@ -287,6 +288,23 @@ bool check(const char *label, Data &a, Shape s, Mode mode, bool zero_padding, St
             return false;
         }
         stats.limited_residual = largest_residual;
+    }
+    if (s.nkb) {
+        for (int b = 0; b < s.nb; ++b) for (int p = 0; p < s.nkb; ++p) {
+            Z expected{};
+            for (int i = 0; i < n; ++i) expected += std::conj(before.beta[i + lda*p])*a.x[i + lda*b];
+            const Z got = a.bec[p + s.nkb*b];
+            if (!(std::abs(got-expected) <= tol)) {
+                fail() << " beta_projection band=" << b+1 << " projector=" << p+1
+                       << " error=" << std::abs(got-expected) << " abs_tol=" << tol << '\n';
+                return false;
+            }
+        }
+        for (int pos = s.nkb*s.nb; pos < int(a.bec.size()); ++pos)
+            if (std::memcmp(&a.bec[pos], &before.bec[pos], sizeof(Z)) != 0) {
+                fail() << " modified_bec_padding_or_guard=" << pos << '\n';
+                return false;
+            }
     }
     ++stats.cases;
     return true;

@@ -30,6 +30,9 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
   USE partial,        ONLY : atomo, nat_todo, nat_todo_input, set_local_atomo
   USE symm_base,      ONLY : irt 
   USE lr_symm_base,   ONLY : nsymq
+#ifdef QE_DCU_LR_GRID
+  USE dcu_grid_iface, ONLY : try_dcu_d2ion_g
+#endif
   !
   implicit none
   !
@@ -92,6 +95,14 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
   integer            :: na_s, na_e, mykey
   integer            :: na_i, nb_i
   integer            :: allocstat
+#ifdef QE_DCU_LR_GRID
+  logical :: dcu_done, dcu_strict
+  integer :: env_status, env_length
+  character(len=1) :: env_value
+  complex(DP), allocatable :: dy3_dev(:,:)
+  real(DP) :: audit_max
+  integer :: audit_at(2), audit_unit
+#endif
 
   call start_clock ('d2ionq')
   !
@@ -157,6 +168,32 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
   !
   ! G-space sums here
   !
+#ifdef QE_DCU_LR_GRID
+   dcu_done=.FALSE.
+   IF (nproc_bgrp == 1) THEN
+      IF (nat_l == nat) THEN
+         dcu_done=try_dcu_d2ion_g(ntyp,nat,nat_l,ngm,nmodes,ityp=ityp,tau=tau,g=g,q=q, &
+              zv=zv,fac=fac,facq=facq,tpi=tpi,dy3=dy3)
+      ELSE
+         dcu_done=try_dcu_d2ion_g(ntyp,nat,nat_l,ngm,nmodes,atomo_l=atomo_l,ityp=ityp,tau=tau,g=g,q=q, &
+              zv=zv,fac=fac,facq=facq,tpi=tpi,dy3=dy3)
+      END IF
+   END IF
+   CALL get_environment_variable('QE_DCU_D2ION_AUDIT',env_value,length=env_length,status=env_status)
+   IF (env_status == 0 .AND. env_length == 1 .AND. env_value == '1' .AND. dcu_done) THEN
+      allocate(dy3_dev(3*nat,nmodes))
+      dy3_dev=dy3
+      dcu_done=.FALSE.
+   END IF
+   IF (.NOT. dcu_done) THEN
+      CALL get_environment_variable('QE_DCU_D2ION_STRICT',env_value,length=env_length,status=env_status)
+      dcu_strict=env_status == 0 .AND. env_length == 1 .AND. env_value == '1'
+      IF (dcu_strict) CALL errore('d2ionq','QE_DCU_D2ION_STRICT=1 but device G-space declined; CPU fallback forbidden',1)
+   END IF
+#else
+   dcu_done=.FALSE.
+#endif
+   IF (.NOT. dcu_done) THEN
 !$omp parallel do &
 !$omp private(na, na_l, na_i, nta, dy2, nb, nb_i, ntb, zvab, dtau, argq, dy1) &
 !$omp private(ng, arg, fnat, facg, icart, jcart) shared(dy3,atomo_l) &
@@ -202,6 +239,22 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
      dy3( na_i + 1: na_i+3,  na_i + 1:na_i+3) = dy3( na_i+1: na_i+3,  na_i+1:na_i+3) - dy2(1:3,1:3)
   enddo
 !$omp end parallel do
+   IF (allocated(dy3_dev)) THEN
+      audit_max=MAXVAL(ABS(dy3_dev-dy3))
+      audit_at=MAXLOC(ABS(dy3_dev-dy3))
+      write(*,*) 'QE_DCU_D2ION_AUDIT max=',audit_max,' at=',audit_at, &
+           ' host=',dy3(audit_at(1),audit_at(2)),' device=',dy3_dev(audit_at(1),audit_at(2))
+      write(*,*) 'QE_DCU_D2ION_AUDIT host_block=',dy3(1:3,1:3)
+      write(*,*) 'QE_DCU_D2ION_AUDIT device_block=',dy3_dev(1:3,1:3)
+      write(*,*) 'QE_DCU_D2ION_AUDIT q=',q,' tpi=',tpi
+      open(newunit=audit_unit,file='d2ion_audit.bin',status='replace',access='stream',form='unformatted')
+      write(audit_unit) ntyp,nat,nat_l,ngm,nmodes
+      write(audit_unit) ityp,tau,g,q,zv,fac,facq
+      write(audit_unit) dy3_dev,dy3
+      close(audit_unit)
+      call errore('d2ionq','QE_DCU_D2ION_AUDIT stop',1)
+   END IF
+   END IF
   deallocate(facq, fac)
   !
   CALL block_distribute(nat_l, me_bgrp, nproc_bgrp, na_s, na_e, mykey ) 

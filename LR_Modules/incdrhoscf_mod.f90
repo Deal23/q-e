@@ -12,7 +12,7 @@ MODULE incdrhoscf_mod
   !
 CONTAINS
   !-----------------------------------------------------------------------
-  subroutine incdrhoscf (drhoscf, weight, ik, dbecsum, dpsi, firstband)
+  subroutine incdrhoscf (drhoscf, weight, ik, dbecsum, dpsi, firstband, dbecq)
   !-----------------------------------------------------------------------
   !
   !!     This routine computes the change of the charge density due to the
@@ -52,6 +52,8 @@ CONTAINS
   !! input/output: the accumulated change to dbecsum
   INTEGER, INTENT(IN), OPTIONAL :: firstband
   !! input: first band if not 1 (for two chemical potentials calculations)
+  COMPLEX(DP), INTENT(IN), OPTIONAL :: dbecq(:,:)
+  !! optional resident B^H dpsi projection
   !
   !   here the local variables
   !
@@ -210,7 +212,11 @@ CONTAINS
   ! Ultrasoft contribution
   ! Calculate dbecsum = <evc|vkb><vkb|dpsi>
   ! 
-  CALL addusdbec (ik, weight, dpsi, dbecsum)
+  IF (PRESENT(dbecq)) THEN
+     CALL addusdbec_proj (ik, weight, dpsi, dbecsum, dbecq)
+  ELSE
+     CALL addusdbec (ik, weight, dpsi, dbecsum)
+  END IF
   !
   CALL stop_clock ('incdrhoscf')
   !

@@ -12,6 +12,15 @@ int qe_dcu_op_begin(void **ctx, hipStream_t stream, int nx, int ny, int nz,
                     const void *beta, const double *dmat, const double *qmat,
                     const void *ev, double alpha);
 int qe_dcu_op_apply(void *ctx, int m, const void *x_d, const double *e_d, void *out_d);
+/* Form the PCG direction and scatter it in one pass, then apply A.  The
+ * previous and applied panels may alias: previous is consumed before out is
+ * written.  selection uses the scalar PCG Slot ABI. */
+int qe_dcu_op_apply_direction(void *ctx, int m, const void *g_d, const double *diag_d,
+                              const double *e_d, const void *previous_d,
+                              const void *selection_d, int first, void *direction_d,
+                              double *shifts_d, void *applied_d);
+/* B^H X for the resident beta basis; asynchronous on the begin stream. */
+int qe_dcu_op_project(void *ctx, int m, const void *x_d, void *c_d);
 #ifdef QE_DCU_DAVIDSON
 /* After begin(k=0,alpha=0), enqueue H*X and S*X on the begin stream.
  * X, H and S are three disjoint compact complex(DP) device panels (n,m).
@@ -25,6 +34,6 @@ int qe_dcu_cgsolve(int nx, int ny, int nz, int lda, int n, int nb, int k, int nk
                    const int *map1, const double *v, const double *t, const void *beta,
                    const double *dmat, const double *qmat, const void *ev, double alpha,
                    const double *e, const double *hdiag, const void *rhs, void *x,
-                   double ethr, int maxter, int *kter, int *conv, double *anorm);
+                   double ethr, int maxter, int *kter, int *conv, double *anorm, void *dbecq);
 }
 #endif

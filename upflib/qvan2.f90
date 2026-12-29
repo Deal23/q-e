@@ -140,6 +140,7 @@ SUBROUTINE qvan2( ngy, ih, jh, np, qmod, omega, qg, ylmk0 )
      sig = sig * ap(lp, ivl, jvl)
      !
 !$acc parallel loop
+     !$omp parallel do default(shared) private(qm,px,ux,vx,wx,i0,i1,i2,i3,uvx,pwx,work)
      DO ig = 1, ngy
         !
         qm = qmod (ig) * dqi
@@ -160,6 +161,7 @@ SUBROUTINE qvan2( ngy, ih, jh, np, qmod, omega, qg, ylmk0 )
         qg(ind,ig) = qg(ind,ig) + sig * ylmk0(ig,lp) * work
         !
      ENDDO
+     !$omp end parallel do
   ENDDO
 !$acc end data
   !

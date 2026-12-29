@@ -24,6 +24,7 @@ subroutine compute_drhous (drhous, dbecsum, wgg, becq, alpq)
   USE fft_base,   ONLY: dffts
   USE fft_interfaces, ONLY: invfft
   USE wvfct,      ONLY : nbnd
+  USE noncollin_module, ONLY : noncolin
   !
   USE qpoint,     ONLY : nksq, ikks, ikqs
   USE eqv,        ONLY : evq
@@ -35,7 +36,10 @@ subroutine compute_drhous (drhous, dbecsum, wgg, becq, alpq)
   USE modes,      ONLY: u, num_rap_mode 
   USE partial,    ONLY: nat_todo_input, comp_irr, atomo, nat_todo, set_local_atomo 
   USE symm_base,  ONLY: irt 
-  USE lr_symm_base, ONLY: nsymq  
+  USE lr_symm_base, ONLY: nsymq
+#ifdef QE_DCU_LR_GRID
+  USE dcu_grid_iface, ONLY : try_dcu_drho_begin, try_dcu_drho_end
+#endif
 
   implicit none
   !
@@ -55,7 +59,12 @@ subroutine compute_drhous (drhous, dbecsum, wgg, becq, alpq)
 
   integer :: npw, npwq, ik, ikq, ikk, ig, nu_i, ibnd, ios, nat_l
   integer,allocatable  :: atomo_l(:)
-  logical,allocatable  :: do_mode(:) 
+  logical,allocatable  :: do_mode(:)
+#ifdef QE_DCU_LR_GRID
+  logical :: dcu_resident, defer_end
+  integer :: length, status
+  character :: val
+#endif
   ! counter on k points
   ! the point k+q
   ! record for wfcs at k point
@@ -86,6 +95,13 @@ subroutine compute_drhous (drhous, dbecsum, wgg, becq, alpq)
   end if 
 
   
+#ifdef QE_DCU_LR_GRID
+  dcu_resident = .FALSE.
+  defer_end=.FALSE.
+  CALL get_environment_variable('QE_DCU_DRHO_DEFER_END',val,length=length,status=status)
+  IF (status == 0 .AND. length == 1 .AND. val == '1') defer_end=.TRUE.
+  IF (.NOT. noncolin .AND. nspin == 1) dcu_resident = try_dcu_drho_begin(1, 3*nat, drhous)
+#endif
   do ik = 1, nksq
      ikk = ikks(ik)
      ikq = ikqs(ik)
@@ -123,6 +139,9 @@ subroutine compute_drhous (drhous, dbecsum, wgg, becq, alpq)
      enddo
 
   enddo
+#ifdef QE_DCU_LR_GRID
+  IF (dcu_resident .AND. .NOT. defer_end) CALL try_dcu_drho_end(drhous)
+#endif
 
   deallocate(evcr)
   call stop_clock ('com_drhous')

@@ -648,3 +648,89 @@ extern "C" int qe_aug_close(void *ctx)
         return rc || c->poisoned ? 1 : 0;
     });
 }
+
+
+// Resident core-density contraction for PH dynmat_nlcc.  The host cache is
+// uploaded once per q; each row uploads only dvaux and receives 66 scalars.
+namespace {
+struct CoreDotZ { double x, y; };
+static_assert(sizeof(CoreDotZ) == 16, "expected interleaved complex binary64");
+struct CoreDotCache {
+    std::mutex mutex;
+    CoreDotZ *core = nullptr;
+    CoreDotZ *aux = nullptr;
+    size_t core_bytes = 0, aux_bytes = 0;
+};
+CoreDotCache &core_dot_cache() { static CoreDotCache entry; return entry; }
+
+__global__ void core_dot_kernel(int n, int cols, const CoreDotZ *a, const CoreDotZ *b,
+                                CoreDotZ *out)
+{
+    const int col = blockIdx.x;
+    if (col >= cols) return;
+    CoreDotZ sum{0.0,0.0};
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const size_t j = size_t(i) + size_t(col)*n;
+        const CoreDotZ x = a[i], y = b[j];
+        sum.x += x.x*y.x + x.y*y.y;
+        sum.y += x.x*y.y - x.y*y.x;
+    }
+    __shared__ CoreDotZ partial[256];
+    partial[threadIdx.x] = sum;
+    __syncthreads();
+    for (int step = blockDim.x/2; step > 0; step >>= 1) {
+        if (threadIdx.x < step) {
+            partial[threadIdx.x].x += partial[threadIdx.x+step].x;
+            partial[threadIdx.x].y += partial[threadIdx.x+step].y;
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) out[col] = partial[0];
+}
+}
+
+extern "C" int qe_dcu_core_cache_sync(void *host, int n, int cols)
+{
+    if (!host || n <= 0 || cols <= 0) return 1;
+    const size_t bytes = size_t(n)*cols*sizeof(CoreDotZ);
+    try {
+        auto &c = core_dot_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (bytes > c.core_bytes) {
+            if (c.core) { hipFree(c.core); c.core = nullptr; }
+            c.core_bytes = 0;
+            if (hipMalloc(&c.core, bytes) != hipSuccess) return 2;
+            c.core_bytes = bytes;
+        }
+        if (hipMemcpy(c.core, host, bytes, hipMemcpyHostToDevice) != hipSuccess) return 3;
+        return hipDeviceSynchronize() == hipSuccess ? 0 : 4;
+    } catch (...) { return 5; }
+}
+
+extern "C" int qe_dcu_core_dots(void *host_aux, int n, int cols, void *host_out)
+{
+    if (!host_aux || !host_out || n <= 0 || cols <= 0) return 1;
+    const size_t bytes = size_t(n)*sizeof(CoreDotZ), out_bytes = size_t(cols)*sizeof(CoreDotZ);
+    CoreDotZ *device_out = nullptr;
+    try {
+        auto &c = core_dot_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (!c.core || c.core_bytes < size_t(n)*cols*sizeof(CoreDotZ)) return 6;
+        if (bytes > c.aux_bytes) {
+            if (c.aux) { hipFree(c.aux); c.aux = nullptr; }
+            c.aux_bytes = 0;
+            if (hipMalloc(&c.aux, bytes) != hipSuccess) return 7;
+            c.aux_bytes = bytes;
+        }
+        if (hipMalloc(&device_out, out_bytes) != hipSuccess) return 11;
+        if (hipMemcpy(c.aux, host_aux, bytes, hipMemcpyHostToDevice) != hipSuccess) { hipFree(device_out); return 8; }
+        core_dot_kernel<<<cols,256>>>(n, cols, c.aux, c.core, device_out);
+        if (hipGetLastError() != hipSuccess) { hipFree(device_out); return 12; }
+        if (hipMemcpy(host_out, device_out, out_bytes, hipMemcpyDeviceToHost) != hipSuccess) { hipFree(device_out); return 13; }
+        if (hipFree(device_out) != hipSuccess) return 14;
+        return hipDeviceSynchronize() == hipSuccess ? 0 : 4;
+    } catch (...) {
+        if (device_out) hipFree(device_out);
+        return 10;
+    }
+}

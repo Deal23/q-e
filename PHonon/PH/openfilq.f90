@@ -19,7 +19,7 @@ SUBROUTINE openfilq()
                               lrdrhous, lrebar, lrdrho, lint3paw, iuint3paw, &
                               iundnsscf, iudvpsi, lrdvpsi, iugauge
   USE units_lr,        ONLY : iuwfc, lrwfc
-  USE io_files,        ONLY : prefix, tmp_dir, diropn, seqopn, iunhub, &
+  USE io_files,        ONLY : prefix, tmp_dir, diropn, seqopn, iunhub, create_directory, &
                               iunhub_noS, nwordwfcU
   USE control_ph,      ONLY : epsil, zue, ext_recover, trans, &
                               tmp_dir_phq, start_irr, last_irr, xmldyn, &
@@ -64,7 +64,7 @@ SUBROUTINE openfilq()
   !
   INTEGER :: ios
   ! integer variable for I/O control
-  CHARACTER (len=256) :: filint, fildvscf_rot, filwpot
+  CHARACTER (len=256) :: filint, fildvscf_rot, filwpot, prd_dir
   ! the name of the file
   INTEGER :: ir, irlocal
   ! Real space unit cell index
@@ -151,6 +151,14 @@ SUBROUTINE openfilq()
   IF (okvan) THEN
      iudrhous = 25
      lrdrhous =  dfftp%nnr * nspin_mag
+     ! Optional node-local scratch for the large temporary augmentation
+     ! density.  The caller provides a unique directory per process;
+     ! ordinary/recover runs retain QE's original outdir behavior.
+     CALL get_environment_variable('QE_PH_PRD_DIR', prd_dir, status=ios)
+     IF (ios == 0 .AND. LEN_TRIM(prd_dir) > 0) THEN
+        CALL create_directory(TRIM(prd_dir))
+        tmp_dir = TRIM(prd_dir)//'/'
+     END IF
      CALL open_buffer (iudrhous, 'prd', lrdrhous, io_level, exst_mem, exst, tmp_dir)
      IF (ext_recover.AND..NOT.exst) &
         CALL errore ('openfilq','file '//trim(prefix)//'.prd not found', 1)
