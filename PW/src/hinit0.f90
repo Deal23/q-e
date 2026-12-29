@@ -13,6 +13,9 @@ SUBROUTINE hinit0()
   !
   USE kinds,            ONLY : DP
   USE ions_base,        ONLY : nat, nsp, ityp, tau
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface,    ONLY : dcu_aug_stamp,dcu_aug_span
+#endif
   USE starting_scf,     ONLY : startingconfig
   USE cell_base,        ONLY : alat, at, bg, omega, tpiba
   USE cellmd,           ONLY : omega_old, at_old, lmovecell, calc, cell_factor
@@ -44,6 +47,9 @@ SUBROUTINE hinit0()
   !
   IMPLICIT NONE
   REAL (dp) :: alat_old, qmax
+#if defined(QE_DCU_AUG)
+  REAL(dp) :: trace_time
+#endif
   INTEGER   :: ierr
   LOGICAL   :: is_tau_read = .FALSE.
   !
@@ -56,7 +62,13 @@ SUBROUTINE hinit0()
   !
   ! ... calculate the Fourier coefficients of the local part of the PP
   !
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_stamp(trace_time)
+#endif
   CALL init_vloc()
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'init_vloc')
+#endif
   !
   ! ... k-point independent parameters of non-local pseudopotentials
   !
@@ -70,6 +82,9 @@ SUBROUTINE hinit0()
   ! may be needed for hybrid EXX or phonon calculations)
   !
   CALL init_us_1(nat, ityp, omega, qmax, intra_bgrp_comm)
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'init_us_1_and_smoothing')
+#endif
   !
   ! fill interpolation table for beta functions 
   ! qmax as above, for all G needed by wavefunctions
@@ -79,6 +94,9 @@ SUBROUTINE hinit0()
   !
   IF ( lda_plus_U .AND. ( Hubbard_projectors == 'pseudo' ) ) CALL init_q_aeps()
   CALL init_tab_atwfc ( qmax, intra_bgrp_comm, ierr)
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'init_beta_and_atwfc')
+#endif
   !
   IF ( restart .AND. startingconfig == 'file' ) THEN
      !

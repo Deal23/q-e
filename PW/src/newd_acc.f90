@@ -142,6 +142,9 @@ SUBROUTINE newq_acc(vr,deeq,skip_vltot)
   USE mp_bands,             ONLY : intra_bgrp_comm
   USE mp_pools,             ONLY : inter_pool_comm
   USE mp,                   ONLY : mp_sum
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface,        ONLY : try_dcu_aug_newq
+#endif
   !
   IMPLICIT NONE
   !
@@ -168,6 +171,9 @@ SUBROUTINE newq_acc(vr,deeq,skip_vltot)
   !
   INTEGER, ALLOCATABLE :: na_of_nt(:)
   !
+#if defined(QE_DCU_AUG)
+  IF (try_dcu_aug_newq(vr,deeq,skip_vltot)) RETURN
+#endif
   IF ( gamma_only ) THEN
      fact = 2.0_dp
   ELSE

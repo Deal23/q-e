@@ -68,6 +68,9 @@ SUBROUTINE run_pwscf( exit_status )
   USE plugin_flags,         ONLY : use_pw2casino
   USE uspp,                 ONLY : okvan
   USE paw_variables,        ONLY : okpaw
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface,        ONLY : dcu_aug_begin, dcu_aug_end
+#endif
   !
   USE device_fbuff_m,             ONLY : dev_buf
   !
@@ -103,6 +106,9 @@ SUBROUTINE run_pwscf( exit_status )
   INTEGER :: ierr
   ! collect error codes
   !
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_end() ! enter with no generation, including dry/library/restart paths
+#endif
   ions_status = 3
   exit_status = 0
   IF ( ionode ) WRITE( UNIT = stdout, FMT = 9010 ) ntypx, lmaxx
@@ -166,6 +172,9 @@ SUBROUTINE run_pwscf( exit_status )
      RETURN
   ENDIF
   !
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_begin() ! eligible fixed-ion SCF only; hinit0 precedes the first newd
+#endif
   CALL init_run()
   !
   !  read external force fields parameters
@@ -177,6 +186,9 @@ SUBROUTINE run_pwscf( exit_status )
   END IF
   !
   IF ( check_stop_now() ) THEN
+#if defined(QE_DCU_AUG)
+     CALL dcu_aug_end()
+#endif
      exit_status = 255
      CALL qexsd_set_status( exit_status )
      CALL punch( 'config' )
@@ -204,6 +216,9 @@ SUBROUTINE run_pwscf( exit_status )
      ! ... code stopped by user or not converged
      !
      IF ( check_stop_now() .OR. .NOT. conv_elec ) THEN
+#if defined(QE_DCU_AUG)
+        CALL dcu_aug_end()
+#endif
         IF ( check_stop_now() ) THEN
             exit_status = 255
         ELSE
@@ -243,6 +258,11 @@ SUBROUTINE run_pwscf( exit_status )
      !
      IF ( tstress ) CALL stress( sigma )
      !
+#if defined(QE_DCU_AUG)
+     ! End the generation BEFORE any move_ions, QM/MM position change,
+     ! scale_h/reset_gvectors, reset_magn or hinit1; do not rearm it here.
+     CALL dcu_aug_end()
+#endif
      IF ( lmd .OR. lbfgs ) THEN
         !
         ! ... add information on this ionic step to xml file

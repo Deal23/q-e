@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -33,8 +34,8 @@ static_assert(std::is_same<Z, rocblas_double_complex>::value && sizeof(Z) == 16 
               sizeof(double) == 8 && sizeof(int) == 4 && sizeof(size_t) >= 8,
               "expected DTK LP64 and interleaved QE complex(DP)");
 constexpr int threads = 256;
-constexpr int max_tile = 8;
-constexpr size_t tile_target = 64u << 20;
+constexpr int max_tile = 32;
+constexpr size_t tile_target = 256u << 20;
 
 __global__ void scatter(int n, int volume, const int *map, const Z *x, Z *grid)
 {
@@ -65,6 +66,68 @@ __global__ void gather_kinetic(int n, int volume, const int *map, const double *
         const double h = t[i] - e[b];
         y[b*n + i] = {h*xi.x + norm*g.x, h*xi.y + norm*g.y};
     }
+    return;
+}
+
+#ifdef QE_DCU_DAVIDSON
+// Both hipFFT directions are unscaled. Normalize only the forward result;
+// neither T*X nor the identity part of S gets an FFT factor or eigenvalue.
+__global__ void gather_hs(int n, int volume, const int *map, const double *t,
+                          const Z *x, const Z *grid, double norm, Z *h, Z *s)
+{
+    const size_t row = size_t(blockIdx.x)*blockDim.x + threadIdx.x;
+    if (row < size_t(n)) {
+        const size_t b = blockIdx.y, j = b*n+row;
+        const Z xi = x[j], z = grid[b*volume+(map[row]-1)];
+        h[j] = {t[row]*xi.x + norm*z.x, t[row]*xi.y + norm*z.y};
+        s[j] = xi;
+    }
+    return;
+}
+#endif
+
+// In a cold standalone PH process a library product can cost more to dispatch
+// than to execute for short, narrow panels. Optional exact FP64 path: one
+// block per conjugated dot and a coalesced plane-wave expansion. No host copy.
+constexpr unsigned short_block = 128;
+__global__ void short_project(int n, int r, const Z *basis, const Z *x, Z *c)
+{
+    const size_t row = blockIdx.x, col = blockIdx.y;
+    const unsigned lane = threadIdx.x;
+    double re = 0.0, im = 0.0;
+    for (int i = int(lane); i < n; i += short_block) {
+        const Z a = basis[row*n + i], b = x[col*n + i];
+        re += a.x*b.x + a.y*b.y;
+        im += a.x*b.y - a.y*b.x;
+    }
+    __shared__ double real_part[short_block], imag_part[short_block];
+    real_part[lane] = re; imag_part[lane] = im;
+    __syncthreads();
+    for (unsigned d = short_block/2; d; d >>= 1) {
+        if (lane < d) { real_part[lane] += real_part[lane+d]; imag_part[lane] += imag_part[lane+d]; }
+        __syncthreads();
+    }
+    if (!lane) c[col*r+row] = {real_part[0], imag_part[0]};
+    return;
+}
+__global__ void short_expand(int n, int r, const Z *basis, const Z *c, Z *y)
+{
+    const size_t col = blockIdx.y;
+    const unsigned lane = threadIdx.x;
+    __shared__ double re_c[short_block], im_c[short_block];
+    if (lane < unsigned(r)) {
+        const Z z = c[col*r+lane]; re_c[lane] = z.x; im_c[lane] = z.y;
+    }
+    __syncthreads(); // even the final partial block participates
+    const int i = int(blockIdx.x*short_block+lane);
+    if (i >= n) return;
+    double re = 0.0, im = 0.0;
+    for (int j=0; j<r; ++j) {
+        const Z a = basis[size_t(j)*n+i];
+        re += a.x*re_c[j] - a.y*im_c[j];
+        im += a.x*im_c[j] + a.y*re_c[j];
+    }
+    const Z old = y[col*n+i]; y[col*n+i] = {old.x+re, old.y+im};
     return;
 }
 
@@ -177,12 +240,17 @@ struct Problem {
     hipStream_t stream{};
     hipfftHandle fft{};
     int n = 0, volume = 0, bands = 0, k = 0, nkb = 0, nproj = 0, tile = 0;
-    bool overlap = false;
+    bool overlap = false, short_products = false;
+    std::uint64_t direct_kernels = 0;
     double alpha = 0.0;
     Z *grid{}, *basis{}, *coeff{}, *weighted{};
     double *v{}, *t{}, *d{}, *q{};
     int *map{};
     std::uint64_t calls = 0, fft_execs = 0, apply_gemms = 0;
+#ifdef QE_DCU_DAVIDSON
+    bool hs_eligible = false, hs_owned = false, hs_failed = false;
+    std::uint64_t hs_calls = 0, hs_projections = 0, hs_expansions = 0;
+#endif
 
     void bind(Arena &a)
     {
@@ -212,22 +280,47 @@ struct Cache {
     std::array<hipfftHandle, max_tile> plans{};
     std::array<size_t, max_tile> work_sizes{};
     std::vector<std::uint64_t> seen;
+#ifdef QE_DCU_DAVIDSON
+    // Opaque, never-dereferenced lease cookie. A stale H/S caller must not
+    // be able to enqueue into (or close) a subsequent PH/Davidson lease.
+    std::uintptr_t generation = 0;
+    void *owner() const { return reinterpret_cast<void *>(generation); }
+#endif
 
     hipfftHandle prepare_fft(std::array<int, 3> dims)
     {
+#ifdef QE_DCU_DAVIDSON
+        return prepare_fft(dims, p.tile);
+    }
+    hipfftHandle prepare_fft(std::array<int, 3> dims, int batch)
+    {
+#endif
         // A previous lease has already synchronized before we replan or grow.
         if (shape != dims) {
             for (auto &h : plans) if (h) { CHECK(hipfftDestroy(h)); h = {}; }
             work_sizes.fill(0);
             shape = dims;
         }
+#ifdef QE_DCU_DAVIDSON
+        const int i = batch-1;
+#else
         const int i = p.tile-1;
+#endif
         auto &h = plans[i];
         if (!h) {
             CHECK(hipfftCreate(&h));
             CHECK(hipfftSetAutoAllocation(h, 0));
+#ifdef QE_DCU_DAVIDSON
+            CHECK(hipfftMakePlanMany(h, 3, dims.data(), dims.data(), 1, p.volume,
+                                     dims.data(), 1, p.volume, HIPFFT_Z2Z, batch, &work_sizes[i]));
+#else
             CHECK(hipfftMakePlanMany(h, 3, dims.data(), dims.data(), 1, p.volume,
                                      dims.data(), 1, p.volume, HIPFFT_Z2Z, p.tile, &work_sizes[i]));
+#endif
+            // A shared work area may already be in use by earlier enqueued
+            // tiles. Never free/reallocate it underneath those tiles.
+            if (work.ptr && work_sizes[i] > work.capacity)
+                fail("device FFT tail plan would grow an active shared workspace");
             if (work.grow(work_sizes[i])) {
                 for (int j = 0; j < max_tile; ++j)
                     if (plans[j] && work_sizes[j]) CHECK(hipfftSetWorkArea(plans[j], work.ptr));
@@ -270,6 +363,17 @@ template<class F> int entry(F f) noexcept
         try {
             return f(c);
         } catch (...) {
+#ifdef QE_DCU_DAVIDSON
+            if (c.active && c.p.hs_owned) {
+                // Only the owner can reach an H/S enqueue. Outputs may be
+                // partial: drain and forbid replay, but keep the lease for
+                // its matching end. Do not poison a future PH context.
+                c.p.hs_failed = true;
+                const auto rc = hipStreamSynchronize(c.p.stream);
+                if (rc != hipSuccess) std::fprintf(stderr, "qe_dcu_op_hs: drain: %s\n", hipGetErrorString(rc));
+                throw;
+            }
+#endif
             c.poisoned = true; // failure is fatal, never replay a partially written result
             if (c.active) {
                 const hipError_t rc = hipStreamSynchronize(c.p.stream);
@@ -308,21 +412,33 @@ void upload_columns(Z *dst, const void *src, int n, int lda, int count, hipStrea
 }
 
 // C(r,bands) = basis(n,r)^H X(n,bands).
-void project(rocblas_handle h, int n, int r, int bands, const Z *basis, const Z *x, Z *c,
+void project(Cache &state, int n, int r, int bands, const Z *basis, const Z *x, Z *c,
              std::uint64_t &gemms)
 {
+    if (state.p.short_products) {
+        short_project<<<dim3(r,bands),short_block,0,state.p.stream>>>(n,r,basis,x,c);
+        check(hipGetLastError(), "short_project launch");
+        ++state.p.direct_kernels;
+        return;
+    }
     const Z one{1.0, 0.0}, zero{0.0, 0.0};
-    CHECK(rocblas_zgemm(h, rocblas_operation_conjugate_transpose, rocblas_operation_none,
+    CHECK(rocblas_zgemm(state.blas, rocblas_operation_conjugate_transpose, rocblas_operation_none,
                         r, bands, n, &one, basis, n, x, n, &zero, c, r));
     ++gemms;
     return;
 }
 // Y(n,bands) += basis(n,r) C(r,bands). All weights are already in C.
-void expand(rocblas_handle h, int n, int r, int bands, const Z *basis, const Z *c, Z *y,
+void expand(Cache &state, int n, int r, int bands, const Z *basis, const Z *c, Z *y,
             std::uint64_t &gemms)
 {
+    if (state.p.short_products) {
+        short_expand<<<dim3(1+(n-1)/short_block,bands),short_block,0,state.p.stream>>>(n,r,basis,c,y);
+        check(hipGetLastError(), "short_expand launch");
+        ++state.p.direct_kernels;
+        return;
+    }
     const Z one{1.0, 0.0};
-    CHECK(rocblas_zgemm(h, rocblas_operation_none, rocblas_operation_none,
+    CHECK(rocblas_zgemm(state.blas, rocblas_operation_none, rocblas_operation_none,
                         n, bands, r, &one, basis, n, c, r, &one, y, n));
     ++gemms;
     return;
@@ -358,13 +474,21 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
     p.overlap = p.nkb && std::any_of(q, q+matrix_elems, [](double a) { return a != 0.0; });
     const size_t per_lane = (size_t(p.volume) + 2*size_t(p.nproj))*sizeof(Z);
     p.tile = std::min({max_tile, p.bands, std::max(1, int(tile_target/per_lane))});
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
     Arena sizing{nullptr};
     p.bind(sizing);
+    const auto t1 = Clock::now();
     c.slab.grow(sizing.used);
     Arena arena{static_cast<char *>(c.slab.ptr)};
     p.bind(arena);
+    const auto t2 = Clock::now();
     p.fft = c.prepare_fft({nz, ny, nx}); // Fortran x index is contiguous
-    if (p.nproj) c.prepare_blas();
+    const auto t3 = Clock::now();
+    const char *opt = std::getenv("QE_DCU_SHORT_PROJ");
+    p.short_products = p.nproj && p.n <= 2048 && unsigned(p.nproj) <= short_block &&
+                       opt && opt[0] == '1' && opt[1] == '\0';
+    if (p.nproj && !p.short_products) c.prepare_blas();
     std::uint64_t setup_gemms = 0;
 
     // Never infer a cache hit on physics data from pointer, grid, or k identity.
@@ -384,20 +508,25 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
         if (p.overlap) for (int first = 0; first < p.k;) {
             const int live = std::min(p.tile, p.k-first);
             Z *u = u0 + size_t(first)*p.n;
-            project(c.blas, p.n, p.nkb, live, p.basis, u, p.coeff, setup_gemms);
+            project(c, p.n, p.nkb, live, p.basis, u, p.coeff, setup_gemms);
             weight(p, p.nkb, live, p.q, nullptr, nullptr);
-            expand(c.blas, p.n, p.nkb, live, p.basis, p.weighted, u, setup_gemms);
+            expand(c, p.n, p.nkb, live, p.basis, p.weighted, u, setup_gemms);
             first += live;
         }
     }
     CHECK(hipStreamSynchronize(p.stream)); // all begin inputs can be reused by the host now
+    const auto t4 = Clock::now();
     if (!c.traced_begin && trace_enabled()) {
         hipDeviceProp_t dev{};
         CHECK(hipGetDeviceProperties(&dev, 0));
         std::fprintf(stderr, "QE_DCU_RESPONSE op=begin completed=1 arch=%s grid=%dx%dx%d n=%d max_bands=%d "
-                     "nkb=%d k_active=%d nonzero_Q=%d tile=%d fft_work_bytes=%zu setup_zgemms=%llu\n",
+                     "nkb=%d k_active=%d nonzero_Q=%d tile=%d fft_work_bytes=%zu setup_zgemms=%llu "
+                     "setup_slab_s=%.9f fft_plan_s=%.9f upload_sync_s=%.9f\n",
                      dev.gcnArchName, nx, ny, nz, p.n, p.bands, p.nkb, p.k, int(p.overlap), p.tile,
-                     c.work_sizes[p.tile-1], static_cast<unsigned long long>(setup_gemms));
+                     c.work_sizes[p.tile-1], static_cast<unsigned long long>(setup_gemms),
+                     std::chrono::duration<double>(t2-t1).count(),
+                     std::chrono::duration<double>(t3-t2).count(),
+                     std::chrono::duration<double>(t4-t3).count());
         c.traced_begin = true;
     }
 }
@@ -412,7 +541,7 @@ void apply_tile(Cache &c, int live, const Z *x, const double *e, Z *out)
     Problem &p = c.p;
     // One adjoint GEMM reads X before gather_kinetic writes out (x==out is safe).
     if (p.nproj) {
-        project(c.blas, p.n, p.nproj, live, p.basis, x, p.coeff, p.apply_gemms);
+        project(c, p.n, p.nproj, live, p.basis, x, p.coeff, p.apply_gemms);
         weight(p, p.nproj, live, p.d, p.q, e);
     }
 
@@ -429,10 +558,80 @@ void apply_tile(Cache &c, int live, const Z *x, const double *e, Z *out)
     gather_kinetic<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, e, x, p.grid, 1.0/p.volume, out);
     check(hipGetLastError(), "gather_kinetic launch");
 
-    if (p.nproj) expand(c.blas, p.n, p.nproj, live, p.basis, p.weighted, out, p.apply_gemms);
+    if (p.nproj) expand(c, p.n, p.nproj, live, p.basis, p.weighted, out, p.apply_gemms);
     p.fft_execs += 2;
     return;
 }
+
+#ifdef QE_DCU_DAVIDSON
+void prepare_hs(Cache &c)
+{
+    // begin prepared the maximum batch-8 plan and its maximum workspace.
+    // Smaller live-tail plans are created on first use. Their workspace
+    // must fit that allocation: growing/rebinding while earlier tiles are
+    // in flight would race, so prepare_fft rejects that case explicitly.
+    Problem &p = c.p;
+    // Unlike PH's opt-in short-panel experiment, H/S always uses rocBLAS.
+    if (p.nkb && p.short_products) c.prepare_blas();
+    return;
+}
+
+void expand_hs(Cache &c, int live, const double *matrix, Z *y)
+{
+    Problem &p = c.p;
+    // weighted = matrix * coeff. The shared projection in coeff is intact
+    // for the next expansion; use the same scratch in stream order.
+    weight(p, p.nkb, live, matrix, nullptr, nullptr);
+    const Z one{1.0, 0.0};
+    CHECK(rocblas_zgemm(c.blas, rocblas_operation_none, rocblas_operation_none,
+                        p.n, live, p.nkb, &one, p.basis, p.n, p.weighted, p.nkb, &one, y, p.n));
+    ++p.hs_expansions;
+    return;
+}
+
+void hs_tile(Cache &c, int live, const Z *x, Z *h, Z *s)
+{
+    Problem &p = c.p;
+    if (p.nkb) {
+        const Z one{1.0, 0.0}, zero{0.0, 0.0};
+        CHECK(rocblas_zgemm(c.blas, rocblas_operation_conjugate_transpose, rocblas_operation_none,
+                            p.nkb, live, p.n, &one, p.basis, p.n, x, p.n, &zero, p.coeff, p.nkb));
+        ++p.hs_projections;
+    }
+    const auto fft = c.prepare_fft(c.shape, live);
+    const dim3 pw = blocks(p.n, live);
+    CHECK(hipMemsetAsync(p.grid, 0, size_t(live)*p.volume*sizeof(Z), p.stream));
+    scatter<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, x, p.grid);
+    check(hipGetLastError(), "hs scatter launch");
+    CHECK(hipfftExecZ2Z(fft, p.grid, p.grid, HIPFFT_BACKWARD));
+    multiply_v<<<blocks(p.volume, live), threads, 0, p.stream>>>(p.volume, p.v, p.grid);
+    check(hipGetLastError(), "hs multiply_v launch");
+    CHECK(hipfftExecZ2Z(fft, p.grid, p.grid, HIPFFT_FORWARD));
+    p.fft_execs += 2;
+    gather_hs<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, x, p.grid, 1.0/p.volume, h, s);
+    check(hipGetLastError(), "gather_hs launch");
+    if (p.nkb)     expand_hs(c, live, p.d, h); // NC D survives even when Q is zero
+    if (p.overlap) expand_hs(c, live, p.q, s);
+    return;
+}
+
+// On a failed H/S lease do not reuse possibly half-prepared plans/handles or
+// work areas. No other lease is active. Report teardown errors, but never
+// reset the caller's device or destroy the caller's stream. A fatal device
+// fault may still require process termination; it is not a fallback signal.
+void discard_hs_resources(Cache &c)
+{
+    const auto discard = [](auto rc, const char *what) {
+        try { check(rc, what); } catch (const Failure &) {} // already diagnosed
+    };
+    for (auto &h : c.plans) if (h) { discard(hipfftDestroy(h), "hs discard FFT"); h = {}; }
+    if (c.blas) { discard(rocblas_destroy_handle(c.blas), "hs discard BLAS"); c.blas = {}; }
+    if (c.work.ptr) discard(hipFree(c.work.ptr), "hs discard work");
+    if (c.slab.ptr) discard(hipFree(c.slab.ptr), "hs discard slab");
+    c.work = {}; c.slab = {}; c.shape = {}; c.work_sizes.fill(0);
+    return;
+}
+#endif
 } // namespace
 
 extern "C" int qe_dcu_op_begin(void **ctx, hipStream_t stream, int nx, int ny, int nz, int lda,
@@ -445,6 +644,9 @@ extern "C" int qe_dcu_op_begin(void **ctx, hipStream_t stream, int nx, int ny, i
     return entry([&](Cache &c) {
         if (c.poisoned) return error("backend disabled after fatal error");
         if (c.active) return error("another solve already owns the operator");
+#ifdef QE_DCU_DAVIDSON
+        if (c.generation == std::numeric_limits<std::uintptr_t>::max()) return error("lease counter exhausted");
+#endif
         if (nx <= 0 || ny <= 0 || nz <= 0 || n < 0 || lda < n || max_bands < 0 || k < 0 || nkb < 0)
             return error("invalid dimensions");
         if (nx > INT_MAX/ny || nx*ny > INT_MAX/nz) return error("FFT distance exceeds int32");
@@ -464,7 +666,13 @@ extern "C" int qe_dcu_op_begin(void **ctx, hipStream_t stream, int nx, int ny, i
         c.p.alpha = alpha;
         c.active = true;
         if (n && max_bands) setup(c, nx, ny, nz, lda, map1, v, t, beta, dmat, qmat, ev);
+#ifdef QE_DCU_DAVIDSON
+        c.p.hs_eligible = k == 0 && alpha == 0.0;
+        ++c.generation;
+        *ctx = c.owner();
+#else
         *ctx = &c;
+#endif
         return 0;
     });
 }
@@ -472,7 +680,12 @@ extern "C" int qe_dcu_op_begin(void **ctx, hipStream_t stream, int nx, int ny, i
 extern "C" int qe_dcu_op_apply(void *ctx, int m, const void *x_d, const double *e_d, void *out_d)
 {
     return entry([&](Cache &c) {
+#ifdef QE_DCU_DAVIDSON
+        if (!c.active || ctx != c.owner()) return error("apply outside active solve");
+        if (c.p.hs_owned) return error("cannot mix shifted apply with H/S in one lease");
+#else
         if (!c.active || ctx != &c) return error("apply outside active solve");
+#endif
         Problem &p = c.p;
         if (m < 0 || m > p.bands) fail("apply band count outside [0,max_bands]");
         if (!m || !p.n) return 0;
@@ -491,17 +704,82 @@ extern "C" int qe_dcu_op_apply(void *ctx, int m, const void *x_d, const double *
     });
 }
 
+#ifdef QE_DCU_DAVIDSON
+extern "C" int qe_dcu_op_hs(void *ctx, int m, const void *x_d, void *h_d, void *s_d)
+{
+    return entry([&](Cache &c) {
+        // All checks precede any enqueue or lease mutation. In particular,
+        // a bad cookie, count or alias must not poison the actual owner.
+        if (!c.active || ctx != c.owner()) return error("H/S outside active solve");
+        Problem &p = c.p;
+        if (!p.hs_eligible || p.calls) return error("H/S requires a fresh unshifted k=0 begin");
+        if (p.hs_failed) return error("failed H/S lease; call end, do not retry");
+        if (m < 0 || m > p.bands) return error("H/S band count outside [0,max_bands]");
+        if (!m || !p.n) return 0;
+        const size_t bytes = size_t(p.n)*m*sizeof(Z); // full extent bounded by setup
+        const void *panels[] = {x_d, h_d, s_d};
+        for (int i=0; i<3; ++i) {
+            const void *a = panels[i];
+            const auto address = reinterpret_cast<std::uintptr_t>(a);
+            if (!a || address%alignof(Z)) return error("null or misaligned H/S panel");
+            if (address > std::numeric_limits<std::uintptr_t>::max() - (bytes-1)) return error("H/S panel address wraps");
+            if (intersects(a, bytes, c.slab.ptr, c.slab.capacity) ||
+                (c.work.ptr && intersects(a, bytes, c.work.ptr, c.work.capacity)))
+                return error("H/S panel overlaps operator storage");
+            for (int j=0; j<i; ++j) if (intersects(a, bytes, panels[j], bytes))
+                return error("overlapping H/S device panels");
+        }
+        if (!p.hs_owned) {
+            p.hs_owned = true;
+            prepare_hs(c);
+        }
+        for (int first=0; first<m;) {
+            const int live = std::min(p.tile, m-first);
+            const size_t off = size_t(first)*p.n;
+            hs_tile(c, live, static_cast<const Z *>(x_d)+off,
+                    static_cast<Z *>(h_d)+off, static_cast<Z *>(s_d)+off);
+            first += live;
+        }
+        ++p.hs_calls;
+        return 0; // async; results and scratch are ordered in the begin stream
+    });
+}
+#endif
+
 extern "C" int qe_dcu_op_end(void *ctx)
 {
     return entry([&](Cache &c) {
+#ifdef QE_DCU_DAVIDSON
+        if (!c.active || ctx != c.owner()) return error("end outside active solve");
+        if (c.p.hs_owned) {
+            Problem &p = c.p;
+            const auto rc = hipStreamSynchronize(p.stream);
+            if (rc != hipSuccess) std::fprintf(stderr, "qe_dcu_op_hs: end: %s\n", hipGetErrorString(rc));
+            const bool failed = p.hs_failed || rc != hipSuccess;
+            if (failed) {
+                discard_hs_resources(c);
+            } else if (trace_enabled()) {
+                std::fprintf(stderr, "QE_DCU_DAVIDSON op=hs completed=1 calls=%llu fft_execs=%llu "
+                             "projection_zgemms=%llu expansion_zgemms=%llu host_array_bytes_per_hs=0\n",
+                             static_cast<unsigned long long>(p.hs_calls), static_cast<unsigned long long>(p.fft_execs),
+                             static_cast<unsigned long long>(p.hs_projections), static_cast<unsigned long long>(p.hs_expansions));
+            }
+            c.active = false;
+            c.p = {};
+            return failed ? 1 : 0;
+        }
+#else
         if (!c.active || ctx != &c) return error("end outside active solve");
+#endif
         Problem &p = c.p;
         CHECK(hipStreamSynchronize(p.stream));
         if (p.calls && !c.traced_apply && trace_enabled()) {
             // Host bytes count explicit H2D/D2H array payload, not launch parameters.
             std::fprintf(stderr, "QE_DCU_RESPONSE op=apply completed=1 calls=%llu fft_execs=%llu "
-                         "apply_zgemms=%llu downloaded_pw=0 host_bytes_per_apply=0\n", static_cast<unsigned long long>(p.calls),
-                         static_cast<unsigned long long>(p.fft_execs), static_cast<unsigned long long>(p.apply_gemms));
+                         "apply_zgemms=%llu downloaded_pw=0 host_bytes_per_apply=0 short_projection=%d direct_product_kernels=%llu\n",
+                         static_cast<unsigned long long>(p.calls), static_cast<unsigned long long>(p.fft_execs),
+                         static_cast<unsigned long long>(p.apply_gemms), int(p.short_products),
+                         static_cast<unsigned long long>(p.direct_kernels));
             c.traced_apply = true;
         }
         c.active = false;

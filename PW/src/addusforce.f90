@@ -55,6 +55,9 @@ SUBROUTINE addusforce_g( forcenl )
   USE mp_pools,           ONLY : inter_pool_comm
   USE mp,                 ONLY : mp_sum
   USE control_flags,      ONLY : gamma_only
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface,      ONLY : try_dcu_aug_force
+#endif
   !
   IMPLICIT NONE
   !
@@ -76,6 +79,9 @@ SUBROUTINE addusforce_g( forcenl )
   !
   IF (.NOT.okvan) RETURN
   !
+#if defined(QE_DCU_AUG)
+  IF (try_dcu_aug_force(forcenl)) RETURN
+#endif
   ALLOCATE( forceq(3,nat) )
   forceq(:,:) = 0._DP
   IF ( gamma_only ) THEN

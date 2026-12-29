@@ -410,6 +410,9 @@ SUBROUTINE v_xc( rho, rho_core, rhog_core, etxc, vtxc, v )
   !! Exchange-Correlation potential from charge density.
   !
   USE kinds,            ONLY : DP
+#if defined(QE_DCU_VXC)
+  USE dcu_vxc_iface,    ONLY : try_dcu_vxc
+#endif
   USE constants,        ONLY : e2, eps8
   USE io_global,        ONLY : stdout
   USE fft_base,         ONLY : dfftp
@@ -461,6 +464,12 @@ SUBROUTINE v_xc( rho, rho_core, rhog_core, etxc, vtxc, v )
                          vanishing_mag    = 1.D-20
   !
   CALL start_clock( 'v_xc' )
+#if defined(QE_DCU_VXC)
+  IF (try_dcu_vxc(rho,rho_core,rhog_core,v,etxc,vtxc)) THEN
+     CALL stop_clock('v_xc')
+     RETURN
+  END IF
+#endif
   !
   dfftp_nnr = dfftp%nnr !to avoid unnecessary copies in acc loop
   !

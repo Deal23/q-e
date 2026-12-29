@@ -52,6 +52,9 @@ SUBROUTINE addusdens_g(rho)
   USE mp_pools,             ONLY : inter_pool_comm
   USE mp_bands,             ONLY : inter_bgrp_comm
   USE mp,                   ONLY : mp_sum
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface,        ONLY : try_dcu_aug_density
+#endif
   !
   IMPLICIT NONE
   !
@@ -77,6 +80,12 @@ SUBROUTINE addusdens_g(rho)
   !
   CALL start_clock( 'addusdens' )
   !
+#if defined(QE_DCU_AUG)
+  IF (try_dcu_aug_density(rho)) THEN
+     CALL stop_clock( 'addusdens' )
+     RETURN
+  END IF
+#endif
   ALLOCATE( aux(ngm,nspin_mag) )
   !$acc data create(aux)
   !

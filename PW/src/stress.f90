@@ -40,8 +40,14 @@ SUBROUTINE stress( sigma )
   USE esm,              ONLY : do_comp_esm, esm_bc ! for ESM stress
   USE esm,              ONLY : esm_stres_har, esm_stres_ewa, esm_stres_loclong 
   !
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface, ONLY : dcu_aug_stamp,dcu_aug_span
+#endif
   IMPLICIT NONE
   !
+#if defined(QE_DCU_AUG)
+  REAL(DP) :: trace_time
+#endif
   REAL(DP), INTENT(OUT) :: sigma(3,3)
   !! The stress tensor
   !
@@ -76,7 +82,13 @@ SUBROUTINE stress( sigma )
   !
   ! ... contribution from local potential
   !
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_stamp(trace_time)
+#endif
   CALL stres_loc( sigmaloc )
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'stres_loc')
+#endif
   !
   IF ( do_comp_esm .AND. ( esm_bc /= 'pbc' ) ) THEN
      ! In ESM, sigmaloc has only short-range term: add long-range term
@@ -111,6 +123,9 @@ SUBROUTINE stress( sigma )
   ! ... core correction contribution
   !
   CALL stres_cc( sigmaxcc )
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'stress_hartree_xc_cc')
+#endif
   !
   ! ... Ewald contribution
   !
@@ -147,7 +162,13 @@ SUBROUTINE stress( sigma )
   !
   ! ... kinetic + nonlocal contribuition
   !
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'stress_ewald_and_dispersion')
+#endif
   CALL stres_knl( sigmanlc, sigmakin )
+#if defined(QE_DCU_AUG)
+  CALL dcu_aug_span(trace_time,'stres_knl_including_augmentation')
+#endif
   !
   DO l = 1, 3
      DO m = 1, 3

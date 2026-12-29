@@ -537,6 +537,9 @@ SUBROUTINE diag_bands( iter, ik, avg_iter )
     !-----------------------------------------------------------------------
     !! Complex Hamiltonian diagonalization.
     !
+#ifdef QE_DCU_DAVIDSON
+    USE dcu_dav_iface, ONLY : try_dcu_davidson
+#endif
     IMPLICIT NONE
     !
     ! ... local variables
@@ -750,6 +753,10 @@ SUBROUTINE diag_bands( iter, ik, avg_iter )
                   npw, npwx, nbnd, nbndx, npol, evc, ethr, &
                   et(1, ik), btype(1,ik), notconv, lrot, dav_iter, nhpsi )
              !
+#ifdef QE_DCU_DAVIDSON
+          ELSE IF ( try_dcu_davidson(ik, npw, lrot, notconv, dav_iter, nhpsi) ) THEN
+             ! One cegterg attempt completed. Use the same QE retry/accounting logic below.
+#endif
           ELSE
              !
              CALL cegterg ( h_psi, s_psi, okvan, g_psi, &

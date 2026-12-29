@@ -4,6 +4,8 @@
 #include <hip/hip_runtime.h>
 #include <hipfft/hipfft.h>
 
+#include "dcu_bandrho_sequence.h"
+
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -14,6 +16,10 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <utility>
+#if defined(QE_DCU_LR_GRID) || defined(QE_DCU_BAND_RHO)
+#include <vector>
+#endif
 
 namespace {
 using Z = hipfftDoubleComplex;
@@ -95,9 +101,27 @@ struct Cache {
     std::array<int,3> shape{};
     void *slab = nullptr, *work = nullptr;
     size_t capacity = 0, work_capacity = 0;
+#ifdef QE_DCU_BAND_RHO
+    // The smooth charge accumulator is deliberately NOT part of slab: npw and
+    // band tiling can change at every k and prepare() may replace slab/work.
+    double *band_rho = nullptr;
+    size_t band_rho_capacity = 0;
+    std::vector<void *> band_retired_slabs;
+    std::vector<qe_dcu_bandrho::HostStage<Z>> band_stages;
+    size_t band_staging_bytes = 0;
+    std::vector<std::uint64_t> band_seen;
+    qe_dcu_bandrho::SequenceState band_sequence;
+    bool band_plans_ready = false;
+    int band_plan_n = 0;
+    bool band_check_fail_next = false;
+#endif
 
     void prepare(std::array<int,3> dims, int n, int tile, size_t bytes, bool vloc_plan_trace = true)
     {
+        if (dims[0] <= 0 || dims[1] <= 0 || dims[2] <= 0 || n <= 0 || tile <= 0 || tile > tile_limit) {
+            std::fprintf(stderr, "qe_dcu_vloc_k: invalid FFT plan extents\n");
+            throw BackendError{};
+        }
         if (!stream) CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
         if (shape != dims) {
             for (auto &p : plans) if (p) { CHECK(hipfftDestroy(p)); p = {}; }
@@ -136,6 +160,39 @@ struct Cache {
         return;
     }
 };
+
+// Legacy PW operators finish all queued work before unlocking. The resident
+// band-rho sequence deliberately spans calls and owns its host staging until
+// end/decline. Share actual plans, stream, high-water slab and work area, never
+// their physical contents.
+Cache &pw_cache()
+{
+    static Cache c;
+    return c;
+}
+
+#if defined(QE_DCU_LR_GRID) || defined(QE_DCU_BAND_RHO)
+bool overlaps(const void *a, size_t na, const void *b, size_t nb)
+{
+    const auto x = reinterpret_cast<std::uintptr_t>(a), y = reinterpret_cast<std::uintptr_t>(b);
+    return x <= y ? y-x < na : x-y < nb;
+}
+
+const char *map_problem(int n, int npw, const int *map, std::vector<std::uint64_t> &seen)
+{
+    // A duplicate would race in scatter, even when the coefficients agree.
+    seen.assign((size_t(n)+63)/64, 0);
+    for (int i = 0; i < npw; ++i) {
+        if (map[i] < 1 || map[i] > n) return "FFT index out of range";
+        const unsigned k = unsigned(map[i]-1);
+        const auto bit = std::uint64_t(1) << (k%64);
+        auto &word = seen[k/64];
+        if (word & bit) return "duplicate FFT index";
+        word |= bit;
+    }
+    return nullptr;
+}
+#endif
 
 // Host pitches are in bytes. Copy no padding and never access host storage
 // through a possibly over-aligned HIP complex type. Pageable copies may block.
@@ -233,9 +290,12 @@ extern "C" int qe_dcu_vloc_k(int nx, int ny, int nz, int lda, int npw, int bands
     if ((p < h ? h-p : p-h) < pitch * bands) return error("psi and hpsi must be disjoint");
 
     try {
-        static Cache c;
+        Cache &c = pw_cache();
         std::lock_guard<std::mutex> lock(c.mutex);
         if (c.poisoned) return error("backend disabled after failure; do not retry hpsi");
+#ifdef QE_DCU_BAND_RHO
+        if (c.band_sequence.active) return error("resident band-rho sequence is active; do not overlap PW work");
+#endif
         try {
             apply(c, nx, ny, nz, n, pitch, npw, bands, map_one_based, psi, potential, hpsi);
         } catch (...) {
@@ -254,7 +314,6 @@ extern "C" int qe_dcu_vloc_k(int nx, int ny, int nz, int lda, int npw, int bands
 
 #ifdef QE_DCU_LR_GRID
 #include <cstring>
-#include <vector>
 
 namespace {
 enum class GridOp { dpot, drho };
@@ -314,12 +373,6 @@ struct GridCache {
     std::vector<std::uint64_t> seen;
     bool dpot_reported = false, drho_reported = false;
 };
-
-bool overlaps(const void *a, size_t na, const void *b, size_t nb)
-{
-    const auto x = reinterpret_cast<std::uintptr_t>(a), y = reinterpret_cast<std::uintptr_t>(b);
-    return x <= y ? y-x < na : x-y < nb;
-}
 
 void run_grid(GridCache &gc, GridOp op, int nx, int ny, int nz, int n, size_t pitch,
               int npw, int bands, const int *indices, const void *psi, const void *other,
@@ -393,7 +446,8 @@ void run_grid(GridCache &gc, GridOp op, int nx, int ny, int nz, int n, size_t pi
             std::memset(static_cast<char *>(result) + size_t(b)*pitch + width, 0, pitch-width);
     }
     bool &reported = density ? gc.drho_reported : gc.dpot_reported;
-    if (!reported) {
+    const char *all_calls = std::getenv("QE_DCU_LR_ALL");
+    if (!reported || (all_calls && all_calls[0] == '1' && all_calls[1] == '\0')) {
         hipDeviceProp_t prop{};
         CHECK(hipGetDeviceProperties(&prop, 0));
         std::fprintf(stderr, "QE_DCU_GRID executed=%s grid=%dx%dx%d npw=%d bands=%d tile=%d tiles=%d "
@@ -434,17 +488,10 @@ int grid_entry(GridOp op, int nx, int ny, int nz, int lda, int npw, int bands, c
         Cache &c = gc.fft;
         std::lock_guard<std::mutex> lock(c.mutex);
         if (c.poisoned) return grid_error(op, "backend disabled after failure; do not replay");
-        // Validate the composed one-based list before submitting a scatter.
-        // A duplicate would create a write race even when both values agree.
-        gc.seen.assign((size_t(n)+63)/64, 0);
-        for (int i = 0; i < npw; ++i) {
-            if (map[i] < 1 || map[i] > n) return grid_error(op, "FFT index out of range");
-            const unsigned k = unsigned(map[i]-1);
-            const auto bit = std::uint64_t(1) << (k%64);
-            auto &word = gc.seen[k/64];
-            if (word & bit) return grid_error(op, "duplicate FFT index");
-            word |= bit;
-        }
+#if defined(QE_DCU_BAND_RHO)
+        if (c.band_sequence.active) return grid_error(op, "resident band-rho sequence is active; do not overlap grid work");
+#endif
+        if (const char *why = map_problem(n, npw, map, gc.seen)) return grid_error(op, why);
         try {
             run_grid(gc, op, nx, ny, nz, n, pitch, npw, bands, map, psi, other, w, result);
         } catch (...) {
@@ -474,3 +521,459 @@ extern "C" int qe_dcu_drho_gamma(int nx, int ny, int nz, int lda, int n, int ban
     return grid_entry(GridOp::drho, nx, ny, nz, lda, n, bands, map, psi, dx, w, drho);
 }
 #endif // QE_DCU_LR_GRID
+
+#ifdef QE_DCU_BAND_RHO
+namespace {
+// One writer per smooth-grid point. The weights have already been divided
+// by omega in QE. The input is ordinary complex k (not Hermitian-packed).
+__global__ void add_band_rho(int n, int bands, const Z *grid, const double *weights, double *rho)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        double r = rho[i];
+        for (int b = 0; b < bands; ++b) {
+            const Z psi = grid[size_t(b)*n + i];
+            r += weights[b] * (psi.x*psi.x + psi.y*psi.y);
+        }
+        rho[i] = r;
+    }
+    return;
+}
+
+int band_error(const char *why)
+{
+    std::fprintf(stderr, "qe_dcu_band_rho_k: %s\n", why);
+    return 1;
+}
+
+bool band_rho_trace()
+{
+    const char *flag = std::getenv("QE_DCU_BAND_RHO_TRACE");
+    return flag && flag[0] == '1' && flag[1] == '\0';
+}
+
+void retire_band_slabs(Cache &c)
+{
+    for (void *old : c.band_retired_slabs) if (old) CHECK(hipFree(old));
+    c.band_retired_slabs.clear();
+}
+
+// Called only after the end/decline fence: every queued H2D has completed.
+size_t release_band_staging(Cache &c)
+{
+    const size_t bytes = c.band_staging_bytes;
+    c.band_stages.clear();
+    c.band_staging_bytes = 0;
+    return bytes;
+}
+
+// During an active sequence, never free a slab that earlier queued kernels may
+// still reference. Allocate first and retire the old slab until the end fence.
+void ensure_band_slab(Cache &c, size_t bytes)
+{
+    if (bytes <= c.capacity) return;
+    void *next = nullptr;
+    CHECK(hipMalloc(&next, bytes));
+    if (c.slab) c.band_retired_slabs.push_back(c.slab);
+    c.slab = next;
+    c.capacity = bytes;
+}
+
+void ensure_band_rho(Cache &c, size_t bytes)
+{
+    if (bytes <= c.band_rho_capacity) return;
+    double *next = nullptr;
+    CHECK(hipMalloc(reinterpret_cast<void **>(&next), bytes));
+    if (c.band_rho) CHECK(hipFree(c.band_rho));
+    c.band_rho = next;
+    c.band_rho_capacity = bytes;
+}
+
+// Create every tile plan before the first sequence upload. Then changing band
+// counts (including tails) cannot grow/rebind hipFFT's shared work area while
+// earlier k work is still in flight. n is invariant within a sequence.
+void prepare_band_plans(Cache &c, int nx, int ny, int nz, int n)
+{
+    if (c.band_plans_ready && c.band_plan_n == n && c.shape == std::array<int,3>{nz,ny,nx}) return;
+    // Cache::shape is already in hipFFT order {nz,ny,nx}; never reverse it.
+    const std::array<int,3> dims = {nz, ny, nx};
+    // The first prepare establishes the shape (and may replace legacy plans).
+    c.prepare(dims, n, 1, 0, false);
+    for (int tile = 2; tile <= tile_limit; ++tile) c.prepare(dims, n, tile, 0, false);
+    c.band_plans_ready = true;
+    c.band_plan_n = n;
+}
+
+// Shared by legacy and resident paths: same kernels, FFT direction, tile order
+// and tail plan. Only the accumulator pointer and transfer policy differ.
+void launch_band_rho_inputs(Cache &c, hipfftHandle full_plan, hipfftHandle tail_plan,
+                            int n, size_t pitch, int npw, int bands, const void *psi,
+                            const int *map, Z *grid, Z *pw, double *w, double *r)
+{
+    const hipStream_t s = c.stream;
+    const int tile = std::min({bands, tile_limit, std::max(1, int((64u << 20) /
+                               (size_t(n)*sizeof(Z) + size_t(npw)*sizeof(Z))))});
+    const size_t width = size_t(npw)*sizeof(Z);
+    for (int first = 0; first < bands;) {
+        const int live = std::min(tile, bands-first);
+        const char *src = static_cast<const char *>(psi) + size_t(first)*pitch;
+        CHECK(copy_pw(pw, width, src, pitch, width, live, hipMemcpyHostToDevice, s));
+        CHECK(hipMemsetAsync(grid, 0, size_t(live)*n*sizeof(Z), s));
+        const dim3 pb(1 + (npw-1)/threads, live);
+        scatter<<<pb, threads, 0, s>>>(npw, n, map, pw, grid);
+        check(hipGetLastError(), "band_rho scatter launch");
+        CHECK(hipfftExecZ2Z(live == tile ? full_plan : tail_plan, grid, grid, HIPFFT_BACKWARD));
+        add_band_rho<<<1 + (n-1)/threads, threads, 0, s>>>(n, live, grid, w + first, r);
+        check(hipGetLastError(), "add_band_rho launch");
+        first += live;
+    }
+}
+
+void run_band_rho(Cache &c, bool &reported, int nx, int ny, int nz, int n, size_t pitch,
+                  int npw, int bands, const int *map1, const void *psi, const double *weights, double *rho)
+{
+    int devices = 0;
+    CHECK(hipGetDeviceCount(&devices));
+    if (devices != 1) {
+        band_error("need exactly one visible DCU per rank");
+        throw BackendError{};
+    }
+    CHECK(hipSetDevice(0));
+
+    const size_t width = size_t(npw)*sizeof(Z), per_band = size_t(n)*sizeof(Z) + width;
+    const size_t rho_bytes = size_t(n)*sizeof(double), wbytes = size_t(bands)*sizeof(double);
+    const size_t mbytes = size_t(npw)*sizeof(int);
+    const int tile = std::min({bands, tile_limit, std::max(1, int((64u << 20)/per_band))});
+    const size_t bytes = per_band*tile + rho_bytes + wbytes + mbytes;
+    // Prepare BOTH plans before any copies (growing the common work area can
+    // rebind handles). The last batch is exact: one inverse per real band,
+    // no padded lanes transformed, no forward FFT.
+    const std::array<int,3> dims = {nz, ny, nx};
+    c.prepare(dims, n, tile, bytes, false);
+    const hipfftHandle full_plan = c.plan;
+    const int tail = bands % tile;
+    if (tail) c.prepare(dims, n, tail, bytes, false);
+    const hipfftHandle tail_plan = c.plan;
+
+    const hipStream_t s = c.stream;
+    Z *grid = static_cast<Z *>(c.slab), *pw = grid + size_t(n)*tile;
+    double *r = reinterpret_cast<double *>(pw + size_t(npw)*tile), *w = r + n;
+    int *map = reinterpret_cast<int *>(w + bands);
+    CHECK(hipMemcpyAsync(map, map1, mbytes, hipMemcpyHostToDevice, s));
+    CHECK(hipMemcpyAsync(w, weights, wbytes, hipMemcpyHostToDevice, s));
+    CHECK(hipMemcpyAsync(r, rho, rho_bytes, hipMemcpyHostToDevice, s));
+
+    launch_band_rho_inputs(c, full_plan, tail_plan, n, pitch, npw, bands, psi, map, grid, pw, w, r);
+    CHECK(hipMemcpyAsync(rho, r, rho_bytes, hipMemcpyDeviceToHost, s));
+    CHECK(hipStreamSynchronize(s));
+    const char *all_calls = std::getenv("QE_DCU_BAND_ALL");
+    if (!reported || (all_calls && all_calls[0] == '1' && all_calls[1] == '\0')) {
+        hipDeviceProp_t prop{};
+        CHECK(hipGetDeviceProperties(&prop, 0));
+        const int tiles = (bands + tile - 1) / tile;
+        std::fprintf(stderr, "QE_DCU_BAND_RHO executed=scatter+hipfft_backward+add_band_rho grid=%dx%dx%d "
+                     "npw=%d bands=%d tile=%d fft_execs=%d inverse_bands=%d uploaded_pw=%lld downloaded_rho=%d "
+                     "device=0 arch=%s\n", nx, ny, nz, npw, bands, tile, tiles, bands, 1LL*npw*bands, n, prop.gcnArchName);
+        reported = true;
+    }
+}
+} // namespace
+
+// map1: unique one-based indices in Fortran-order nx*ny*nz; psi: interleaved
+// complex doubles, lda pitch, npw active rows; weights: this band slice's
+// wg/omega; rho: real smooth-grid accumulator for ONE spin. 0: success
+// (empty ranges are silent no-ops); -1: rejected before any work; >0: fatal.
+extern "C" int qe_dcu_band_rho_k(int nx, int ny, int nz, int lda, int npw, int bands,
+                                 const int *map1, const void *psi, const double *weights, double *rho) noexcept
+{
+    if (nx <= 0 || ny <= 0 || nz <= 0 || npw < 0 || lda < npw || bands < 0 ||
+        nx > INT_MAX/ny || nx*ny > INT_MAX/nz) return -1;
+    const int n = nx*ny*nz;
+    if (npw > n) return -1;
+    if (!bands || !npw) return 0;
+    if (!map1 || !psi || !weights || !rho) return -1;
+    const size_t pitch = size_t(lda)*sizeof(Z), width = size_t(npw)*sizeof(Z);
+    if (size_t(bands-1) > (size_t(std::numeric_limits<std::ptrdiff_t>::max())-width)/pitch) return -1;
+    const size_t rho_bytes = size_t(n)*sizeof(double);
+    if (overlaps(rho, rho_bytes, psi, size_t(bands-1)*pitch + width) ||
+        overlaps(rho, rho_bytes, weights, size_t(bands)*sizeof(double)) ||
+        overlaps(rho, rho_bytes, map1, size_t(npw)*sizeof(int))) return -1;
+
+    try {
+        Cache &c = pw_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (c.poisoned) return band_error("backend disabled after failure; do not replay");
+        if (c.band_sequence.active) return band_error("standalone band-rho call overlaps an active resident sequence");
+        static std::vector<std::uint64_t> seen;
+        static bool reported = false;  // independent of Vloc's trace and runtime switch
+        if (map_problem(n, npw, map1, seen)) return -1;
+        try {
+            run_band_rho(c, reported, nx, ny, nz, n, pitch, npw, bands, map1, psi, weights, rho);
+        } catch (...) {
+            c.poisoned = true;
+            if (c.stream) CHECK(hipStreamSynchronize(c.stream)); // drain queued copies before releasing host arrays
+            throw;
+        }
+        return 0;
+    } catch (const std::exception &e) {
+        band_error(e.what());
+    } catch (...) {
+        // check() has already identified the failed HIP/hipFFT operation.
+    }
+    return band_error("operator failed; rho may be partially updated; no CPU replay");
+}
+
+void poison_band_cache(Cache &c)
+{
+    c.poisoned = true;
+    c.band_sequence.poison();
+    if (c.stream) {
+        const hipError_t rc = hipStreamSynchronize(c.stream);
+        if (rc != hipSuccess)
+            std::fprintf(stderr, "qe_dcu_band_rho_seq: drain after failure: HIP %d (%s)\n",
+                         int(rc), hipGetErrorString(rc));
+    }
+}
+
+// Publish exactly the completed prefix and close before stock QE sees the
+// declined/current k. Returns -1 after a successful publish, >0 on fatal HIP
+// failure. The caller must not replay any completed k.
+int decline_band_sequence(Cache &c, const char *why, std::uint64_t token, std::uint64_t ik)
+{
+    if (!c.band_sequence.active) return -1;
+    const std::uint64_t completed = c.band_sequence.completed;
+    c.band_sequence.decline_active();
+    if (band_rho_trace())
+        std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ decline token=%llu ik=%llu reason=%s completed=%llu publishing_prefix=1\n",
+                     (unsigned long long)token, (unsigned long long)ik, why, (unsigned long long)completed);
+    size_t released_host = 0;
+    try {
+        CHECK(hipMemcpyAsync(const_cast<double *>(c.band_sequence.host_rho), c.band_rho, c.band_sequence.rho_bytes,
+                             hipMemcpyDeviceToHost, c.stream));
+        CHECK(hipStreamSynchronize(c.stream));
+        retire_band_slabs(c);
+        released_host = release_band_staging(c);
+    } catch (...) {
+        poison_band_cache(c);
+        if (band_rho_trace())
+            std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ end token=%llu status=fatal completed=%llu\n",
+                         (unsigned long long)token, (unsigned long long)completed);
+        return band_error("resident prefix publish failed; no CPU fallback");
+    }
+    if (band_rho_trace())
+        std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ end token=%llu status=declined completed=%llu "
+                      "downloaded_rho=%zu fences=1 released_host=%zu\n", (unsigned long long)token,
+                      (unsigned long long)completed, c.band_sequence.rho_bytes, released_host);
+    return -1;
+}
+
+// Checker-only fault injection; never called by QE. It arms a fatal backend
+// failure after a valid step preflight so future device tests can verify global
+// poisoning without relying on an actual OOM or invalid device handle.
+extern "C" void qe_dcu_band_rho_check_fail_next_step() noexcept
+{
+    try {
+        Cache &c = pw_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (!c.poisoned && c.band_sequence.active) c.band_check_fail_next = true;
+    } catch (...) {
+        // A mutex failure is not a recoverable checker condition.
+        std::fprintf(stderr, "qe_dcu_band_rho_seq: checker fault-arming failed\n");
+    }
+}
+
+// Begin owns one persistent real-grid accumulator. The host contents are
+// uploaded, never assumed zero: standalone callers and tests may accumulate a
+// nonzero rho. Fortran sum_band explicitly makes its just-zeroed rho host
+// authoritative before calling this API. Singleton/full-grid MPI scope is
+// proven by dcu_bandr_iface's existing eligibility checks, not by pointers.
+extern "C" int qe_dcu_band_rho_begin(int nx, int ny, int nz, int nks, int spin,
+                                     const double *rho, std::uint64_t *token) noexcept
+{
+    qe_dcu_bandrho::Shape shape{};
+    if (!token || *token != 0 || !rho || nks <= 0 || spin < 1 || spin > 2 ||
+        !qe_dcu_bandrho::valid_shape(nx, ny, nz, shape)) return -1;
+    try {
+        Cache &c = pw_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (c.poisoned) return band_error("backend disabled after failure; do not begin");
+        if (c.band_sequence.active) return -1;
+        // Device-count eligibility is a preflight policy, not backend work.
+        // Decline 0/multiple devices before activating a token or allocating.
+        int devices = 0;
+        const hipError_t count_rc = hipGetDeviceCount(&devices);
+        if (count_rc == hipErrorNoDevice) {
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ preflight_decline reason=hip_no_device "
+                         "token=0 active=0 uploaded_rho=0 fences=0\n");
+            return -1;
+        }
+        if (count_rc != hipSuccess) {
+            std::fprintf(stderr, "qe_dcu_band_rho_seq: hipGetDeviceCount: HIP %d (%s)\n",
+                         int(count_rc), hipGetErrorString(count_rc));
+            poison_band_cache(c);
+            return band_error("resident device-count query failed; no CPU fallback");
+        }
+        if (devices != 1) {
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ preflight_decline reason=device_count devices=%d "
+                         "token=0 active=0 uploaded_rho=0 fences=0\n", devices);
+            return -1;
+        }
+        if (!c.band_sequence.begin(nx, ny, nz, std::uint64_t(nks), spin, rho, *token)) return -1;
+        try {
+            c.band_stages.clear();
+            c.band_staging_bytes = 0;
+            c.band_stages.reserve(std::size_t(nks));
+            CHECK(hipSetDevice(0));
+            c.band_plans_ready = false; // n alone does not distinguish reshaped boxes
+            prepare_band_plans(c, nx, ny, nz, shape.n);
+            ensure_band_rho(c, c.band_sequence.rho_bytes);
+            CHECK(hipMemcpyAsync(c.band_rho, rho, c.band_sequence.rho_bytes, hipMemcpyHostToDevice, c.stream));
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ begin token=%llu nks=%d spin=%d grid=%dx%dx%d "
+                         "uploaded_rho=%zu downloaded_rho=0 fences=0 staging_slots=%d\n", (unsigned long long)*token,
+                         nks, spin, nx, ny, nz, c.band_sequence.rho_bytes, nks);
+        } catch (...) {
+            poison_band_cache(c);
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ begin token=%llu status=fatal\n",
+                             (unsigned long long)*token);
+            throw;
+        }
+        return 0;
+    } catch (const std::exception &e) {
+        band_error(e.what());
+    } catch (...) {
+        // check() already identified the HIP/hipFFT operation.
+    }
+    return band_error("resident begin failed; no CPU fallback");
+}
+
+// A step only queues map/weights/PW uploads and the ordinary R4 kernels. There
+// is no rho transfer and no stream fence here. Any preflight decline after
+// earlier queued work publishes that prefix and closes the sequence.
+extern "C" int qe_dcu_band_rho_step(std::uint64_t token, int ik, int nx, int ny, int nz,
+                                    int spin, int lda, int npw, int bands, const int *map1,
+                                    const void *psi, const double *weights) noexcept
+{
+    try {
+        Cache &c = pw_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (c.poisoned) return band_error("backend disabled after failure; do not step");
+        auto &state = c.band_sequence;
+        if (!state.step_matches(token, std::uint64_t(ik > 0 ? ik : 0), nx, ny, nz, spin))
+            return decline_band_sequence(c, "ordered-k/shape/spin/token mismatch", token,
+                                         std::uint64_t(ik > 0 ? ik : 0));
+        std::size_t pitch = 0, pw_bytes = 0, weight_bytes = 0, band_bytes = 0;
+        if (!qe_dcu_bandrho::step_extent(lda, npw, bands, pitch, pw_bytes, weight_bytes, band_bytes) ||
+            npw > state.shape.n || !map1 || !psi || !weights)
+            return decline_band_sequence(c, "step pointers/extents", token, std::uint64_t(ik));
+        const std::size_t map_bytes = std::size_t(npw) * sizeof(int);
+        if (qe_dcu_bandrho::overlaps(state.host_rho, state.rho_bytes, psi, band_bytes) ||
+            qe_dcu_bandrho::overlaps(state.host_rho, state.rho_bytes, weights, weight_bytes) ||
+            qe_dcu_bandrho::overlaps(state.host_rho, state.rho_bytes, map1, map_bytes) ||
+            qe_dcu_bandrho::overlaps(psi, band_bytes, weights, weight_bytes) ||
+            qe_dcu_bandrho::overlaps(psi, band_bytes, map1, map_bytes) ||
+            qe_dcu_bandrho::overlaps(weights, weight_bytes, map1, map_bytes))
+            return decline_band_sequence(c, "overlapping host buffers", token, std::uint64_t(ik));
+        if (map_problem(state.shape.n, npw, map1, c.band_seen))
+            return decline_band_sequence(c, "invalid/duplicate map", token, std::uint64_t(ik));
+        try {
+            if (c.band_check_fail_next) {
+                c.band_check_fail_next = false;
+                band_error("injected checker backend failure");
+                throw BackendError{};
+            }
+            // Take stable host ownership before returning to Fortran. The
+            // caller may immediately reuse evc/map/weights for the next k;
+            // queued pageable H2D reads only these retained copies.
+            qe_dcu_bandrho::HostStage<Z> staged;
+            staged.capture(lda, npw, bands, map1, static_cast<const Z *>(psi), weights);
+            c.band_stages.push_back(std::move(staged));
+            c.band_staging_bytes += c.band_stages.back().h2h_bytes;
+            const auto &owned = c.band_stages.back();
+            CHECK(hipSetDevice(0));
+            const int n = state.shape.n;
+            const size_t width = size_t(npw)*sizeof(Z), per_band = size_t(n)*sizeof(Z) + width;
+            const int tile = std::min({bands, tile_limit, std::max(1, int((64u << 20)/per_band))});
+            const size_t bytes = per_band*tile + state.rho_bytes + weight_bytes + map_bytes;
+            ensure_band_slab(c, bytes);
+            const hipfftHandle full_plan = c.plans[tile-1];
+            const int tail = bands % tile;
+            const hipfftHandle tail_plan = tail ? c.plans[tail-1] : full_plan;
+            Z *grid = static_cast<Z *>(c.slab), *pw = grid + size_t(n)*tile;
+            double *w = reinterpret_cast<double *>(pw + size_t(npw)*tile);
+            int *map = reinterpret_cast<int *>(w + bands);
+            CHECK(hipMemcpyAsync(map, owned.map.data(), map_bytes, hipMemcpyHostToDevice, c.stream));
+            CHECK(hipMemcpyAsync(w, owned.weights.data(), weight_bytes, hipMemcpyHostToDevice, c.stream));
+            launch_band_rho_inputs(c, full_plan, tail_plan, n, width, npw, bands,
+                                   owned.pw.data(), map, grid, pw, w, c.band_rho);
+            state.step_queued();
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ step_return token=%llu ik=%d npw=%d bands=%d "
+                         "uploaded_map=%zu uploaded_weights=%zu uploaded_pw=%zu uploaded_rho=0 "
+                         "downloaded_rho=0 fences=0 staged_h2h=%zu retained_host=%zu completed=%llu\n",
+                         (unsigned long long)token, ik, npw, bands, map_bytes, weight_bytes,
+                         size_t(npw)*size_t(bands)*2*sizeof(double), owned.h2h_bytes,
+                         c.band_staging_bytes, (unsigned long long)state.completed);
+        } catch (...) {
+            poison_band_cache(c);
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ step_return token=%llu ik=%d status=fatal\n",
+                             (unsigned long long)token, ik);
+            throw;
+        }
+        return 0;
+    } catch (const std::exception &e) {
+        band_error(e.what());
+    } catch (...) {
+    }
+    return band_error("resident step failed; no CPU fallback");
+}
+
+// End publishes once and fences once. An incomplete end is a controlled decline:
+// the completed prefix is published and -1 asks Fortran to use stock QE for the
+// missing/current and later k. A bad token also publishes/closes an active
+// sequence rather than leaving device-owned rho stranded.
+extern "C" int qe_dcu_band_rho_end(std::uint64_t token) noexcept
+{
+    try {
+        Cache &c = pw_cache();
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (c.poisoned) return band_error("backend disabled after failure; do not end");
+        auto &state = c.band_sequence;
+        bool incomplete = false;
+        if (!state.end(token, incomplete)) {
+            if (state.active)
+                return decline_band_sequence(c, "end token mismatch", token, state.next_ik);
+            return -1;
+        }
+        const std::uint64_t completed = state.completed;
+        size_t released_host = 0;
+        try {
+            CHECK(hipMemcpyAsync(const_cast<double *>(state.host_rho), c.band_rho, state.rho_bytes,
+                                 hipMemcpyDeviceToHost, c.stream));
+            CHECK(hipStreamSynchronize(c.stream));
+            retire_band_slabs(c);
+            released_host = release_band_staging(c);
+        } catch (...) {
+            poison_band_cache(c);
+            if (band_rho_trace())
+                std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ end token=%llu status=fatal completed=%llu\n",
+                             (unsigned long long)token, (unsigned long long)completed);
+            throw;
+        }
+        if (band_rho_trace())
+            std::fprintf(stderr, "QE_DCU_BAND_RHO_SEQ end token=%llu status=%s completed=%llu "
+                     "downloaded_rho=%zu fences=1 released_host=%zu\n", (unsigned long long)token,
+                     incomplete ? "incomplete" : "complete", (unsigned long long)completed,
+                     state.rho_bytes, released_host);
+        return incomplete ? -1 : 0;
+    } catch (const std::exception &e) {
+        band_error(e.what());
+    } catch (...) {
+    }
+    return band_error("resident end failed; no CPU fallback");
+}
+#endif // QE_DCU_BAND_RHO

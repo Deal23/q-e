@@ -13,6 +13,9 @@ SUBROUTINE sum_band()
   !! Also computes the occupations and the sum of occupied eigenvalues.
   !
   USE kinds,                ONLY : DP
+#if defined(QE_DCU_BAND_RHO)
+  USE, INTRINSIC :: iso_c_binding, ONLY : c_int64_t
+#endif
   USE ener,                 ONLY : eband
   USE control_flags,        ONLY : diago_full_acc, gamma_only, lxdm, tqr, sic
   USE cell_base,            ONLY : at, bg, omega, tpiba
@@ -64,6 +67,11 @@ SUBROUTINE sum_band()
              nt,   &! counter on atomic types
              npol_,&! auxiliary dimension for noncolin case
              ibnd_start, ibnd_end, this_bgrp_nbnd ! first, last and number of band in this bgrp
+#if defined(QE_DCU_BAND_RHO)
+  LOGICAL :: dcu_bandrho_active, dcu_bandrho_disabled
+  LOGICAL :: dcu_bandrho_host_authoritative
+  INTEGER(c_int64_t) :: dcu_bandrho_token
+#endif
   REAL(dp), EXTERNAL :: e_band
   COMPLEX(DP), ALLOCATABLE :: psic(:,:)
   !! Work space used for FFTs in this routine
@@ -88,9 +96,22 @@ SUBROUTINE sum_band()
   !$acc enter data create(rho)
   ! FIXME: rho should be on GPU always, not just in this routine
   !$acc enter data create(rho%of_r)
+#if defined(QE_DCU_BAND_RHO)
+  ! Reset on every sum_band invocation. Initialized locals are implicitly SAVE.
+  dcu_bandrho_active = .FALSE.
+  dcu_bandrho_disabled = .FALSE.
+  dcu_bandrho_host_authoritative = .FALSE.
+  dcu_bandrho_token = 0_c_int64_t
+  ! Make the just-zeroed accumulator host-authoritative once. The resident C
+  ! begin uploads these actual contents (it never assumes zero), and a later
+  ! controlled decline can publish a prefix for stock-QE continuation.
+  rho%of_r(:,:) = 0.0_DP
+  !$acc update device(rho%of_r)
+#else
   !$acc kernels
   rho%of_r(:,:) = 0.0_DP
   !$acc end kernels
+#endif
   rho%of_g(:,:) = (0.0_dp, 0.0_dp)
   IF ( xclib_dft_is('meta') .OR. lxdm ) THEN
      !$acc enter data create(rho%kin_r)
@@ -186,7 +207,13 @@ SUBROUTINE sum_band()
   !
   ! ... sum charge density over pools (distributed k-points) and bands
   !
+#if defined(QE_DCU_BAND_RHO)
+  IF (.NOT. dcu_bandrho_host_authoritative) THEN
+     !$acc update host(rho%of_r)
+  END IF
+#else
   !$acc update host(rho%of_r)
+#endif
   !$acc exit data delete(rho%of_r)
   !$acc exit data delete(rho)
   CALL mp_sum( rho%of_r, inter_pool_comm )
@@ -418,6 +445,9 @@ SUBROUTINE sum_band()
        USE uspp_init,              ONLY : init_us_2
        USE klist,                  ONLY : nelec
        USE control_flags,          ONLY : many_fft
+#if defined(QE_DCU_BAND_RHO)
+       USE dcu_bandr_iface,        ONLY : try_dcu_band_rho_sequence
+#endif
        USE wavefunctions,          ONLY : psic_nc
        !! psic_nc is allocated work space for noncolinear case
        !! FIXME: too many work spaces!
@@ -437,6 +467,9 @@ SUBROUTINE sum_band()
        REAL(DP), ALLOCATABLE :: rho_p(:)
        COMPLEX(DP), ALLOCATABLE :: psic_p(:)
        INTEGER :: ierr
+#if defined(QE_DCU_BAND_RHO)
+       LOGICAL :: dcu_bandrho_was_active
+#endif
        INTEGER :: i, j, group_size, hm_vec(3)
        REAL(DP) :: kplusgi
        REAL(DP) :: wg_p
@@ -522,6 +555,19 @@ SUBROUTINE sum_band()
              wg_p = wg_p + wg(ibnd_p,ik)
           ENDIF
           !
+#if defined(QE_DCU_BAND_RHO)
+          ! Only replace wave_g2r/get_rho_k for the ordinary scalar charge.
+          dcu_bandrho_was_active = dcu_bandrho_active
+          IF (.NOT. try_dcu_band_rho_sequence(ik, ibnd_start, ibnd_end, evc, rho%of_r, &
+               dcu_bandrho_token, dcu_bandrho_active, dcu_bandrho_disabled, &
+               dcu_bandrho_host_authoritative)) THEN
+             IF (dcu_bandrho_was_active .AND. .NOT. dcu_bandrho_active) THEN
+                ! C published/fenced the completed prefix on a controlled
+                ! decline. Restore it to the OpenACC copy before stock QE
+                ! accumulates the current and later k; never replay prefix k.
+                !$acc update device(rho%of_r)
+             END IF
+#endif
           DO ibnd = ibnd_start, ibnd_end, incr
              !
              w1 = wg(ibnd,ik) / omega
@@ -591,6 +637,9 @@ SUBROUTINE sum_band()
              ENDIF
              !
           ENDDO
+#if defined(QE_DCU_BAND_RHO)
+          END IF
+#endif
           !
           ! ... If we have a US pseudopotential we compute here the becsum term
           !

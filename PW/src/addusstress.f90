@@ -68,6 +68,9 @@ SUBROUTINE addusstress_g( sigmanlc )
   USE control_flags,  ONLY : gamma_only
   USE mp_pools,       ONLY : inter_pool_comm
   USE mp,             ONLY : mp_sum
+#if defined(QE_DCU_AUG)
+  USE dcu_aug_iface,  ONLY : try_dcu_aug_stress
+#endif
   !
   IMPLICIT NONE
   !
@@ -88,6 +91,9 @@ SUBROUTINE addusstress_g( sigmanlc )
   REAL(DP) , ALLOCATABLE :: qmod(:), ylmk0(:,:), dylmk0(:,:), tbecsum(:,:)
   ! work space (real)
   !
+#if defined(QE_DCU_AUG)
+  IF (try_dcu_aug_stress(sigmanlc)) RETURN
+#endif
   sus(:,:) = 0.d0
   !
   ! ... Fourier transform of the total effective potential

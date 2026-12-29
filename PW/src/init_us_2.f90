@@ -6,6 +6,16 @@
 ! or http://www.gnu.org/copyleft/gpl.txt .
 !
 MODULE uspp_init
+  USE kinds, ONLY : DP
+  INTEGER, PARAMETER :: us2_slots=64
+  TYPE :: US2Entry
+    INTEGER :: npw=-1
+    REAL(DP) :: q(3)=0.0_DP
+    INTEGER, ALLOCATABLE :: igk(:)
+    COMPLEX(DP), ALLOCATABLE :: vkb(:,:)
+  END TYPE
+  TYPE(US2Entry), SAVE :: us2_cache(us2_slots)
+  INTEGER, SAVE :: us2_next=1
   !
   PRIVATE
   PUBLIC :: init_us_2, gen_us_dj, gen_us_dy
@@ -42,9 +52,19 @@ CONTAINS
     !! allows to use this accelerated routine in non-accelerated code
     !
     LOGICAL :: run_on_gpu
+    INTEGER :: ikb
     !
     run_on_gpu = .FALSE.
     IF (PRESENT(run_on_gpu_)) run_on_gpu = run_on_gpu_
+    !
+    DO ikb=1,us2_slots
+       IF (us2_cache(ikb)%npw==npw_) THEN
+          IF (ALL(q_==us2_cache(ikb)%q) .AND. ALL(igk_==us2_cache(ikb)%igk)) THEN
+             vkb_(1:npw_,1:nkb)=us2_cache(ikb)%vkb
+             RETURN
+          END IF
+       END IF
+    END DO
     !
     CALL start_clock( 'init_us_2' )
     !
@@ -59,6 +79,13 @@ CONTAINS
        !$acc update self(vkb_)
     ENDIF
     !$acc end data
+    !
+    ikb=us2_next
+    us2_next=MOD(us2_next,us2_slots)+1
+    us2_cache(ikb)%npw=npw_
+    us2_cache(ikb)%q=q_
+    us2_cache(ikb)%igk=igk_
+    us2_cache(ikb)%vkb=vkb_(1:npw_,1:nkb)
     !
     CALL stop_clock( 'init_us_2' )
     !
