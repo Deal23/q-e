@@ -79,6 +79,9 @@ CONTAINS
     WRITE (iunrec) dfpt_data%drhos
     IF (okpaw) WRITE (iunrec) dfpt_data%dbecsum
     IF (okvan) WRITE (iunrec) int1, int2, int3
+    ! Append the inner tolerance without changing the existing records.
+    IF (.NOT. convt .AND. iter > 0 .AND. dfpt_data%last_thresh > 0.0_DP) &
+       WRITE (iunrec) dfpt_data%last_thresh
 
     CLOSE (UNIT = iunrec, STATUS = 'keep')
 
@@ -113,7 +116,7 @@ CONTAINS
     REAL(DP), INTENT(OUT) :: dr2
     TYPE(dfpt_data_type), INTENT(INOUT) :: dfpt_data
 
-    INTEGER :: is, ipol
+    INTEGER :: is, ipol, ios
     LOGICAL :: exst
 
     CALL start_clock ('read_rec')
@@ -136,6 +139,18 @@ CONTAINS
           CALL set_int3_nc(dfpt_data%npert)
        END IF
     END IF
+    dfpt_data%last_thresh = 0.0_DP
+    IF (iter0 > 0 .AND. .NOT. convt) THEN
+       READ (iunrec, IOSTAT=ios) dfpt_data%last_thresh
+       IF (IS_IOSTAT_END(ios)) THEN
+          ! Legacy checkpoint without the optional trailing record.
+          dfpt_data%last_thresh = 0.0_DP
+       ELSE IF (ios /= 0) THEN
+          CALL errore('read_rec', 'cannot read inner tolerance', ABS(ios))
+       ELSE IF (.NOT. (dfpt_data%last_thresh > 0.0_DP)) THEN
+          CALL errore('read_rec', 'invalid inner tolerance', 1)
+       ENDIF
+    ENDIF
     CLOSE (UNIT = iunrec, STATUS = 'keep')
     !
     IF (doublegrid) THEN

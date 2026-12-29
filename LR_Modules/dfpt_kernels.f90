@@ -286,8 +286,13 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
       ! Set threshold for iterative solution of the linear system
       !
       IF (first_iter .OR. kter == 1) THEN
-         ! If first iteration or first iteration after restart
          thresh = thresh_init
+         ! A rising residual must not relax the previous inner tolerance.
+         ! Older PH checkpoints supply only the last residual.
+         IF (code == 'PHONON' .AND. iter0 > 0) THEN
+            IF (dfpt_data%last_thresh > 0.0_DP) thresh = MIN(thresh, dfpt_data%last_thresh)
+            IF (dr2 > 0.0_DP) thresh = MIN(thresh, 0.1_DP * SQRT(dr2))
+         ENDIF
       ELSE
          thresh = min(1.d-1 * sqrt(dr2), thresh)
       ENDIF
@@ -516,6 +521,7 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
       !    Here we save the information for recovering the run from this point
       !
       IF (PRESENT(write_rec_callback)) THEN
+         dfpt_data%last_thresh = thresh
          CALL write_rec_callback(where_rec, irr, dr2, iter, convt, dfpt_data)
       ENDIF
       !
