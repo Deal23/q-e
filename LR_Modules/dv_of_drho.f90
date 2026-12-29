@@ -13,7 +13,7 @@ PUBLIC :: dv_of_drho_xc
 CONTAINS
 
 !-----------------------------------------------------------------------
-subroutine dv_of_drho (dvscf, drhoc)
+subroutine dv_of_drho (dvscf, drhoc, real_space_xc)
   !-----------------------------------------------------------------------
   !
   !  This routine computes the change of the self consistent potential
@@ -45,6 +45,9 @@ subroutine dv_of_drho (dvscf, drhoc)
   ! input: response core charge density 
   ! (needed only for PHonon when add_nlcc=.true.)
   
+  LOGICAL, INTENT(IN), OPTIONAL :: real_space_xc
+  ! Keep the real-space XC response when the FFT distributes only active sticks.
+  LOGICAL :: separate_hartree
   LOGICAL :: add_nlcc
   ! if true add core charge density
   INTEGER :: is, ig
@@ -172,9 +175,14 @@ subroutine dv_of_drho (dvscf, drhoc)
      !
      ! Response Hartree potential (without Martyna-Tuckerman correction)
      !
-     If (gamma_only) then
-        !
-        ! Gamma_only case
+     ! A parallel round trip of dvaux drops XC components on FFT sticks
+     ! outside the density cutoff. Transform only Hartree and add XC in
+     ! real space, as in the Gamma-only case. Keep special kernels intact.
+     separate_hartree = gamma_only
+     IF (PRESENT(real_space_xc)) THEN
+        IF (real_space_xc .AND. .NOT. do_cutoff_2D .AND. .NOT. lnolr) separate_hartree = .TRUE.
+     ENDIF
+     IF (separate_hartree) THEN
         !
         allocate(dvhart(dfftp%nnr,nspin_mag))
 !$acc enter data create(dvhart)
@@ -189,7 +197,7 @@ subroutine dv_of_drho (dvscf, drhoc)
               qg2 = (g(1,ig)+xq(1))**2 + (g(2,ig)+xq(2))**2 + (g(3,ig)+xq(3))**2
               if (qg2 > 1.d-8) then
                  dvhart(dfftp%nl(ig),is) = e2 * fpi * dvscf(dfftp%nl(ig),1) / (tpiba2 * qg2)
-                 dvhart(dfftp%nlm(ig),is)=conjg(dvhart(dfftp%nl(ig),is))
+                 IF (gamma_only) dvhart(dfftp%nlm(ig),is) = CONJG(dvhart(dfftp%nl(ig),is))
               endif
            enddo
            !

@@ -174,6 +174,7 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    LOGICAL :: finite_freq
    !! True if solving a finite-frequency DFPT
 
+   LOGICAL :: ph_slab
    integer :: ngrid_local  ! physical real-space points in one potential field
    integer :: kter,       & ! counter on iterations
       ipert,      & ! counter on perturbations
@@ -233,9 +234,10 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    ! Restrict this to contiguous, non-PAW PH potentials; the PAW mixing
    ! vector also contains atom-centred occupations.
    ngrid_local = dfftp%nnr
-   IF (code == 'PHONON' .AND. .NOT. okpaw .AND. dfftp%lpara .AND. &
-       .NOT. dfftp%use_pencil_decomposition .AND. dfftp%nr1x == dfftp%nr1 .AND. &
-       dfftp%nr2x == dfftp%nr2) THEN
+   ph_slab = code == 'PHONON' .AND. .NOT. okpaw .AND. dfftp%lpara .AND. &
+             .NOT. dfftp%use_pencil_decomposition .AND. dfftp%nr1x == dfftp%nr1 .AND. &
+             dfftp%nr2x == dfftp%nr2
+   IF (ph_slab) THEN
       ngrid_local = dfftp%nr1 * dfftp%nr2 * dfftp%my_nr3p
    ENDIF
    !
@@ -407,9 +409,11 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
             CALL zcopy(dfftp%nnr*nspin_mag, dfpt_data%drhop(1,1,ipert), 1, dvscftmp(1,1,ipert), 1)
             IF (ALLOCATED(dfpt_data%drhoc)) THEN
                ! Consider core charge perturbation if present
-               CALL dv_of_drho(dvscftmp(1, 1, ipert), drhoc = dfpt_data%drhoc(:, ipert))
+               CALL dv_of_drho(dvscftmp(1, 1, ipert), drhoc = dfpt_data%drhoc(:, ipert), &
+                               real_space_xc = ph_slab .AND. lgamma .AND. nspin_mag == 1)
             ELSE
-               CALL dv_of_drho(dvscftmp(1, 1, ipert))
+               CALL dv_of_drho(dvscftmp(1, 1, ipert), &
+                               real_space_xc = ph_slab .AND. lgamma .AND. nspin_mag == 1)
             ENDIF
          ENDDO
       ENDIF
