@@ -2,6 +2,19 @@
 
 Implements real space grid parallelization of FFT and task groups. 
 
+## FFTW3 planning
+
+The scalar FFTW3 backend uses `FFTW_MEASURE` by default. For repeatability
+checks, set `QE_FFTW_ESTIMATE=1` on every rank before starting the program.
+This requests `FFTW_ESTIMATE` for new plans and avoids choosing algorithms
+by timing them at startup. Cached plans keep their original settings.
+Other values use the default.
+
+This setting applies to the external FFTW3 backend only. FFT performance
+can change, and other libraries or parallel reductions can still introduce
+run-to-run differences. Compare independent runs with the same input,
+thread count, rank layout and library versions.
+
 ## Testing and Benchmarking
 
 This library also provides a testing and timing code to asses the performance of your FFT, estimate the

@@ -44,6 +44,16 @@
 !=----------------------------------------------------------------------=!
 
 
+   ! Select the planning policy only when creating a new plan. The default
+   ! retains FFTW's measured search. ESTIMATE avoids timing-dependent choices.
+   INTEGER(C_INT) FUNCTION planner_flags()
+      CHARACTER(1) :: flag
+      INTEGER :: status
+      CALL get_environment_variable('QE_FFTW_ESTIMATE', flag, status=status)
+      planner_flags = FFTW_MEASURE
+      IF (status == 0 .AND. flag == '1') planner_flags = FFTW_ESTIMATE
+   END FUNCTION planner_flags
+
    SUBROUTINE initialize_threads()
 #if defined(_OPENMP)
       USE omp_lib
@@ -171,10 +181,10 @@
        IF( C_ASSOCIATED(bw_planz( icurrent)) ) CALL fftw_destroy_plan( bw_planz( icurrent) )
        idir = -1
        fw_planz(icurrent) = fftw_plan_many_dft(1, (/nz/), nsl, c_test, &
-            (/SIZE(c)/), 1, ldz, cout, (/SIZE(cout)/), 1, ldz, idir, FFTW_MEASURE)
+            (/SIZE(c)/), 1, ldz, cout, (/SIZE(cout)/), 1, ldz, idir, planner_flags())
        idir = 1
        bw_planz(icurrent) = fftw_plan_many_dft(1, (/nz/), nsl, c_test, &
-            (/SIZE(c)/), 1, ldz, cout, (/SIZE(cout)/), 1, ldz, idir, FFTW_MEASURE)
+            (/SIZE(c)/), 1, ldz, cout, (/SIZE(cout)/), 1, ldz, idir, planner_flags())
        !
        DEALLOCATE(c_test)
        !
@@ -327,33 +337,33 @@
           idir = -1
           fw_plan(2,icurrent) = fftw_plan_many_dft(1, (/ny/), 1, f_test(1:), &
                (/ldx*ldy/), ldx, 1, f_test(1:), (/ldx*ldy/), ldx, 1, idir, &
-               FFTW_MEASURE)
+               planner_flags())
           idir =  1
           bw_plan(2,icurrent) = fftw_plan_many_dft(1, (/ny/), 1, f_test(1:), &
                (/ldx*ldy/), ldx, 1, f_test(1:), (/ldx*ldy/), ldx, 1, idir, &
-               FFTW_MEASURE)
+               planner_flags())
 
           IF( C_ASSOCIATED(fw_plan(1,icurrent)) ) CALL fftw_destroy_plan( fw_plan(1,icurrent) )
           IF( C_ASSOCIATED(bw_plan(1,icurrent)) ) CALL fftw_destroy_plan( bw_plan(1,icurrent) )
           idir = -1
           fw_plan(1,icurrent) = fftw_plan_many_dft(1, (/nx/), ny, f_test(1:), &
                (/ldx*ldy/), 1, ldx, f_test(1:), (/ldx*ldy/), 1, ldx, idir, &
-               FFTW_MEASURE)
+               planner_flags())
           idir =  1
           bw_plan(1,icurrent) = fftw_plan_many_dft(1, (/nx/), ny, f_test(1:), &
                (/ldx*ldy/), 1, ldx, f_test(1:), (/ldx*ldy/), 1, ldx, idir, &
-               FFTW_MEASURE)
+               planner_flags())
        ELSE
           IF( C_ASSOCIATED(fw_plan( 1, icurrent)) ) CALL fftw_destroy_plan( fw_plan( 1, icurrent) )
           IF( C_ASSOCIATED(bw_plan( 1, icurrent)) ) CALL fftw_destroy_plan( bw_plan( 1, icurrent) )
           idir = -1
           fw_plan(1, icurrent) = fftw_plan_many_dft(2, (/ny, nx/), nzl,&
                f_test(1:), (/ldy, ldx/), 1, ldx*ldy, f_test(1:), (/ldy, ldx/), 1, ldx*ldy, idir,&
-               FFTW_MEASURE)
+               planner_flags())
           idir = 1
           bw_plan(1, icurrent) = fftw_plan_many_dft(2, (/ny, nx/), nzl,&
                f_test(1:), (/ldy, ldx/), 1, ldx*ldy, f_test(1:), (/ldy, ldx/), 1, ldx*ldy, idir,&
-               FFTW_MEASURE)
+               planner_flags())
        END IF
        !
        DEALLOCATE(f_test)
@@ -472,9 +482,9 @@
        ALLOCATE(f_test,mold=f)
        !
        idir = -1
-       fw_plan(icurrent) = fftw_plan_dft_3d(nz, ny, nx, f_test(1:), f_test(1:), idir, FFTW_MEASURE)
+       fw_plan(icurrent) = fftw_plan_dft_3d(nz, ny, nx, f_test(1:), f_test(1:), idir, planner_flags())
        idir =  1
-       bw_plan(icurrent) = fftw_plan_dft_3d(nz, ny, nx, f_test(1:), f_test(1:), idir, FFTW_MEASURE)
+       bw_plan(icurrent) = fftw_plan_dft_3d(nz, ny, nx, f_test(1:), f_test(1:), idir, planner_flags())
        !
        DEALLOCATE(f_test)
        !
@@ -669,22 +679,22 @@ SUBROUTINE cfft3ds (f, nx, ny, nz, ldx, ldy, ldz, howmany, isign, &
        !
        idir = -1
        fw_plan(1, icurrent) = fftw_plan_many_dft(1, (/nx/), ny*nz, f_test(1:), (/ldz, ldy, ldx/), 1, ldx, &
-            f_test(1:), (/ldz, ldy, ldx/), 1, ldx, idir, FFTW_MEASURE)
+            f_test(1:), (/ldz, ldy, ldx/), 1, ldx, idir, planner_flags())
        idir = 1
        bw_plan(1, icurrent) = fftw_plan_many_dft(1, (/nx/), ny*nz, f_test(1:), (/ldz, ldy, ldx/), 1, ldx, &
-            f_test(1:), (/ldz, ldy, ldx/), 1, ldx, idir, FFTW_MEASURE)
+            f_test(1:), (/ldz, ldy, ldx/), 1, ldx, idir, planner_flags())
        idir = -1
        fw_plan(2, icurrent) = fftw_plan_many_dft(1, (/ny/), nz, f_test(1:), (/ldz, ldy, ldx/), ldx, ldx*ldy, &
-            f_test(1:), (/ldz, ldy, ldx/), ldx, ldx*ldy, idir, FFTW_MEASURE)
+            f_test(1:), (/ldz, ldy, ldx/), ldx, ldx*ldy, idir, planner_flags())
        idir = 1
        bw_plan(2, icurrent) = fftw_plan_many_dft(1, (/ny/), nz, f_test(1:), (/ldz, ldy, ldx/), ldx, ldx*ldy, &
-            f_test(1:), (/ldz, ldy, ldx/), ldx, ldx*ldy, idir, FFTW_MEASURE)
+            f_test(1:), (/ldz, ldy, ldx/), ldx, ldx*ldy, idir, planner_flags())
        idir = -1
        fw_plan(3, icurrent) = fftw_plan_many_dft(1, (/nz/), 1, f_test(1:), (/ldz, ldy, ldx/), ldx*ldy, 1, &
-            f_test(1:), (/ldz, ldy, ldx/), ldx*ldy, 1, idir, FFTW_MEASURE)
+            f_test(1:), (/ldz, ldy, ldx/), ldx*ldy, 1, idir, planner_flags())
        idir = 1
        bw_plan(3, icurrent) = fftw_plan_many_dft(1, (/nz/), 1, f_test(1:), (/ldz, ldy, ldx/), ldx*ldy, 1, &
-            f_test(1:), (/ldz, ldy, ldx/), ldx*ldy, 1, idir, FFTW_MEASURE)
+            f_test(1:), (/ldz, ldy, ldx/), ldx*ldy, 1, idir, planner_flags())
        !
        DEALLOCATE(f_test)
        !

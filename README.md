@@ -11,7 +11,7 @@ Quick installation instructions for CPU-based machines. For GPU execution, see
 file [README_GPU.md](README_GPU.md). Go to the directory where this file is. 
 
 For the experimental HIP fork, see the [CPU and single-DCU Gamma
-phonon guide](PHonon/GAMMA_LAYOUTS.md) for Slurm layouts and numerical checks.
+phonon guide](PHonon/DCU_GAMMA.md) for Slurm layouts and numerical checks.
 
 Using "make"
 (`[]` means "optional"):
