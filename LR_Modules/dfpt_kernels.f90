@@ -11,7 +11,7 @@ MODULE dfpt_kernels
 IMPLICIT NONE
 CONTAINS
 SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
-                       irr, imode0, write_rec_callback, stop_callback, w_freq)
+                       irr, imode0, write_rec_callback, stop_callback, w_freq, load_pulay)
    !------------------------------------------------------------------------------
    !! Driver routine for the solution of the linear system that computes the change
    !! of the electron density due to a generic perturbation to the Hamiltonian.
@@ -145,6 +145,15 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    !! Callback subroutine for graceful stop
    COMPLEX(DP), INTENT(IN), OPTIONAL :: w_freq
    !! Frequency for finite-frequency DFPT.
+   INTERFACE
+      SUBROUTINE load_pulay(offset, correction)
+         IMPORT DP
+         INTEGER, INTENT(IN) :: offset
+         COMPLEX(DP), INTENT(OUT) :: correction(:,:,:)
+      END SUBROUTINE
+   END INTERFACE
+   OPTIONAL :: load_pulay
+   !! Supply the static correction at first use, after the independent solve.
    !
    INTEGER, INTENT(IN) :: irr
    !! input: the irreducible representation (to be removed after moving from PH to LR_Modules)
@@ -200,6 +209,10 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
       ENDIF
    ENDIF
    !
+   IF (PRESENT(load_pulay)) THEN
+      IF (iter0 /= 0 .OR. finite_freq .OR. twochem .OR. .NOT. ALLOCATED(dfpt_data%drhop_pulay)) &
+         CALL errore('dfpt_kernel','deferred Pulay correction requires a fresh static solve',1)
+   ENDIF
    IF (finite_freq) THEN
       WRITE(stdout, '(5x, A, 2F12.5, A)') "TD-DFPT with complex-valued frequency ", w_freq, " Ry"
    ENDIF
@@ -354,6 +367,7 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
          ENDDO ! isolv
       ENDIF
       !
+      IF (first_iter .AND. PRESENT(load_pulay)) CALL load_pulay(imode0, dfpt_data%drhop_pulay)
       IF (noncolin .AND. domag) THEN
          CALL sternheimer_postprocess(nsolv, dfpt_data, dbecsum_nc, dbecsum_nc_trev)
       ELSE
