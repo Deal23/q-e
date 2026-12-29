@@ -52,6 +52,8 @@ MODULE dfpt_type
       COMPLEX(DP), ALLOCATABLE :: dbecsum_pulay(:, :, :, :)
       !! Pulay correction to dbecsum due to augmentation charge. Used for PAW only.
       !! Size ((nhm * (nhm + 1))/2, nat, nspin_mag, npert)
+      REAL(DP) :: last_thresh = 0.0_DP
+      !! Last inner-solver tolerance, or zero if no history is available.
    END TYPE dfpt_data_type
    !
    ! Data that describes local density of states at the Fermi level.

@@ -174,6 +174,8 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    LOGICAL :: finite_freq
    !! True if solving a finite-frequency DFPT
 
+   LOGICAL :: ph_slab
+   integer :: ngrid_local  ! physical real-space points in one potential field
    integer :: kter,       & ! counter on iterations
       ipert,      & ! counter on perturbations
       iter,       & ! counter on iterations
@@ -227,6 +229,18 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    !
    ndim_pot = npert * dfftp%nnr * nspin_mag
    !
+   ! In a slab FFT every rank reserves space for the largest slab. The
+   ! convergence test must count only the planes owned by each rank.
+   ! Restrict this to contiguous, non-PAW PH potentials; the PAW mixing
+   ! vector also contains atom-centred occupations.
+   ngrid_local = dfftp%nnr
+   ph_slab = code == 'PHONON' .AND. .NOT. okpaw .AND. dfftp%lpara .AND. &
+             .NOT. dfftp%use_pencil_decomposition .AND. dfftp%nr1x == dfftp%nr1 .AND. &
+             dfftp%nr2x == dfftp%nr2
+   IF (ph_slab) THEN
+      ngrid_local = dfftp%nr1 * dfftp%nr2 * dfftp%my_nr3p
+   ENDIF
+   !
    IF (okpaw) THEN
       ndim_paw = (nhm * (nhm+1) * nat * nspin_mag * npert) / 2
       ALLOCATE(mixin(ndim_pot + ndim_paw))
@@ -272,8 +286,13 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
       ! Set threshold for iterative solution of the linear system
       !
       IF (first_iter .OR. kter == 1) THEN
-         ! If first iteration or first iteration after restart
          thresh = thresh_init
+         ! A rising residual must not relax the previous inner tolerance.
+         ! Older PH checkpoints supply only the last residual.
+         IF (code == 'PHONON' .AND. iter0 > 0) THEN
+            IF (dfpt_data%last_thresh > 0.0_DP) thresh = MIN(thresh, dfpt_data%last_thresh)
+            IF (dr2 > 0.0_DP) thresh = MIN(thresh, 0.1_DP * SQRT(dr2))
+         ENDIF
       ELSE
          thresh = min(1.d-1 * sqrt(dr2), thresh)
       ENDIF
@@ -395,9 +414,11 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
             CALL zcopy(dfftp%nnr*nspin_mag, dfpt_data%drhop(1,1,ipert), 1, dvscftmp(1,1,ipert), 1)
             IF (ALLOCATED(dfpt_data%drhoc)) THEN
                ! Consider core charge perturbation if present
-               CALL dv_of_drho(dvscftmp(1, 1, ipert), drhoc = dfpt_data%drhoc(:, ipert))
+               CALL dv_of_drho(dvscftmp(1, 1, ipert), drhoc = dfpt_data%drhoc(:, ipert), &
+                               real_space_xc = ph_slab .AND. lgamma .AND. nspin_mag == 1)
             ELSE
-               CALL dv_of_drho(dvscftmp(1, 1, ipert))
+               CALL dv_of_drho(dvscftmp(1, 1, ipert), &
+                               real_space_xc = ph_slab .AND. lgamma .AND. nspin_mag == 1)
             ENDIF
          ENDDO
       ENDIF
@@ -415,9 +436,15 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
                                npert * tr2_ph / npol, iter, nmix_ph, flmixdpot, convt)
             CALL setmixout(ndim_pot, ndim_paw, mixin, dfpt_data%dvscfp, dfpt_data%dbecsum, ndim, 1)
          ELSE
-            ! Mix the potential only
-            CALL mix_potential(2 * ndim_pot, dvscftmp, dfpt_data%dvscfp, alpha_mix(kter), dr2, &
-                               npert * tr2_ph / npol, iter, nmix_ph, flmixdpot, convt)
+            ! Keep the allocated stride for each spin and perturbation,
+            ! including the mixing history. Exclude FFT workspace from norms.
+            IF (ngrid_local < dfftp%nnr) THEN
+               dvscftmp(ngrid_local+1:,:,:) = (0.0_DP, 0.0_DP)
+               dfpt_data%dvscfp(ngrid_local+1:,:,:) = (0.0_DP, 0.0_DP)
+            ENDIF
+            CALL mix_potential_counted(2 * ndim_pot, dvscftmp, dfpt_data%dvscfp, alpha_mix(kter), dr2, &
+                                       npert * tr2_ph / npol, iter, nmix_ph, flmixdpot, convt, &
+                                       2 * ngrid_local * npert * nspin_mag)
          ENDIF
       ENDIF
       !
@@ -494,6 +521,7 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
       !    Here we save the information for recovering the run from this point
       !
       IF (PRESENT(write_rec_callback)) THEN
+         dfpt_data%last_thresh = thresh
          CALL write_rec_callback(where_rec, irr, dr2, iter, convt, dfpt_data)
       ENDIF
       !
