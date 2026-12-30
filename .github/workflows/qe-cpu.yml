@@ -1,0 +1,71 @@
+name: QE CPU regression
+
+on:
+  pull_request:
+    branches: [dcu]
+  push:
+    branches: [dcu]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qe-cpu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: PW and PH on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check shared Pulay density transport
+        run: python3 -B PHonon/check_pulay_map.py
+
+      - name: Install CPU build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            gfortran libfftw3-dev libopenblas-dev libopenmpi-dev openmpi-bin ninja-build
+          git submodule update --init --depth 1 --jobs 3 -- \
+            external/devxlib external/mbd external/wannier90
+
+      - name: Configure MPI and OpenMP without a GPU backend
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQE_AUTO_SUBMODULE_UPDATE=OFF \
+            -DQE_ENABLE_MPI=ON -DQE_ENABLE_OPENMP=ON \
+            -DQE_FFTW_INTERNAL=OFF -DVPL_ID=Generic -DBLA_VENDOR=OpenBLAS
+
+      - name: Build pw.x and ph.x
+        run: cmake --build build --parallel 4 --target qe_pw_exe qe_phonon_ph_exe
+
+      - name: Compare silicon Gamma responses with each optimization on and off
+        run: |
+          for test in qvan2_shells gamma_spsi fixed_projectors; do
+            echo "::group::$test"
+            mkdir "$RUNNER_TEMP/$test"
+            (
+              cd "$RUNNER_TEMP/$test"
+              python3 -B "$GITHUB_WORKSPACE/PHonon/check_$test.py" \
+                "$GITHUB_WORKSPACE/build/bin" --launcher 'mpirun -np 1'
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Show calculation logs on failure
+        if: failure()
+        run: |
+          for log in "$RUNNER_TEMP"/{qvan2_shells,gamma_spsi,fixed_projectors}/*/{pw,ph}.out; do
+            if [[ -f "$log" ]]; then
+              tail -n 50 -v "$log"
+            fi
+          done
