@@ -21,9 +21,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <random>
 #include <type_traits>
 #include <vector>
 
@@ -247,6 +249,8 @@ void check(rocblas_status rc, const char *op)
 }
 #define CHECK(call) check((call), #call)
 
+#include "dcu_response_columns.h"
+
 constexpr size_t max_extent = std::numeric_limits<std::ptrdiff_t>::max();
 size_t product(size_t a, size_t b)
 {
@@ -298,6 +302,10 @@ struct Problem {
     Z *grid{}, *sparse{}, *recip{}, *basis{}, *coeff{}, *weighted{};
     double *v{}, *t{}, *d{}, *q{};
     int *map{}, *fault{};
+    int *input_map{}, *plane{}, *active{}, input_width = 0, active_count = 0;
+    columns72::Table *twiddles{};
+    bool columns = false;
+    std::uint64_t local_columns = 0;
     std::uint64_t calls = 0, fft_execs = 0, apply_gemms = 0;
 #ifdef QE_DCU_DAVIDSON
     bool hs_eligible = false, hs_owned = false, hs_failed = false;
@@ -307,7 +315,7 @@ struct Problem {
     void bind(Arena &a)
     {
         grid = a.take<Z>(volume, tile);
-        sparse = a.take<Z>(volume, tile);
+        sparse = a.take<Z>(input_width, tile);
         recip = a.take<Z>(volume, tile);
         basis = a.take<Z>(n, nproj); // one matrix [B,U], no gap between blocks
         coeff = a.take<Z>(nproj, tile);
@@ -317,12 +325,20 @@ struct Problem {
         d = a.take<double>(nkb, nkb);
         q = a.take<double>(overlap ? nkb : 0, nkb);
         map = a.take<int>(n);
+        if (columns) {
+            input_map = a.take<int>(n);
+            plane = a.take<int>(columns72::N);
+            active = a.take<int>(active_count);
+            twiddles = a.take<columns72::Table>(2);
+        } else {
+            input_map = map;
+        }
         fault = a.take<int>(1);
         return;
     }
 };
 
-// One leased context per rank. Plans for this one shape (at most max_tile)
+// One leased context per rank. Plans for this one shape
 // share one explicit FFT work area. The slab, work area, handle and plans
 // outlive solves; never invoke HIP from a process-finalization destructor.
 struct Cache {
@@ -332,8 +348,11 @@ struct Cache {
     Block slab, work;
     rocblas_handle blas{};
     std::array<int, 3> shape{};
-    std::array<hipfftHandle, max_tile> plans{};
-    std::array<size_t, max_tile> work_sizes{};
+    std::array<hipfftHandle, 2*max_tile> plans{};
+    std::array<size_t, 2*max_tile> work_sizes{};
+    bool planar = false;
+    columns72::Support support;
+    columns72::Roots roots;
     hipStream_t fft_stream{};
     std::vector<std::uint64_t> seen;
 #ifdef QE_DCU_DAVIDSON
@@ -345,17 +364,20 @@ struct Cache {
 
     hipfftHandle prepare_fft(std::array<int, 3> dims)
     {
-        return prepare_fft(dims, p.tile);
+        // The forward transform uses all 72 planes. Prepare the largest
+        // batch first; a smaller batch can still need more workspace.
+        return prepare_fft(dims, p.columns ? 2*p.tile : p.tile);
     }
     hipfftHandle prepare_fft(std::array<int, 3> dims, int batch)
     {
-        if (batch < 1 || batch > p.tile)
+        if (batch < 1 || batch > (p.columns ? 2*p.tile : p.tile))
             fail("FFT batch outside [1,tile]");
         // A previous lease has already synchronized before we replan or grow.
-        if (shape != dims) {
+        if (shape != dims || planar != p.columns) {
             for (auto &h : plans) if (h) { CHECK(hipfftDestroy(h)); h = {}; }
             work_sizes.fill(0);
             shape = dims;
+            planar = p.columns;
         }
         // One cached plan per exact batch count; begin still prepares tile.
         const int i = batch-1;
@@ -363,14 +385,17 @@ struct Cache {
         if (!h) {
             CHECK(hipfftCreate(&h));
             CHECK(hipfftSetAutoAllocation(h, 0));
-            CHECK(hipfftMakePlanMany(h, 3, dims.data(), dims.data(), 1, p.volume,
-                                     dims.data(), 1, p.volume, HIPFFT_Z2Z, batch, &work_sizes[i]));
-            // A shared work area may already be in use by earlier enqueued
-            // tiles. Never free/reallocate it underneath those tiles.
+            const int dist = planar ? columns72::A : p.volume;
+            const int count = planar ? columns72::packed_planes*batch : batch;
+            CHECK(hipfftMakePlanMany(h, planar ? 2 : 3, dims.data(), dims.data(), 1, dist,
+                                     dims.data(), 1, dist, HIPFFT_Z2Z, count, &work_sizes[i]));
+            // hipFFT workspace sizes need not increase with the batch.
+            // All cached plans use this stream. Drain it before replacing
+            // an existing area, then bind every plan to the new allocation.
             if (work.ptr && work_sizes[i] > work.capacity)
-                fail("device FFT tail plan would grow an active shared workspace");
+                CHECK(hipStreamSynchronize(p.stream));
             if (work.grow(work_sizes[i])) {
-                for (int j = 0; j < max_tile; ++j)
+                for (size_t j = 0; j < plans.size(); ++j)
                     if (plans[j] && work_sizes[j]) CHECK(hipfftSetWorkArea(plans[j], work.ptr));
             } else if (work_sizes[i]) {
                 CHECK(hipfftSetWorkArea(h, work.ptr));
@@ -525,6 +550,12 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
     const size_t matrix_elems = product(p.nkb, p.nkb);
     const size_t matrix_bytes = product(matrix_elems, sizeof(double));
     c.check_map(map1);
+    const char *option = std::getenv("QE_PH_COLUMN_FFT");
+    p.columns = p.k && option && option[0]=='1' && !option[1] &&
+                nx==columns72::N && ny==columns72::N && nz==columns72::N &&
+                c.support.make(map1, p.n);
+    p.input_width = p.columns ? columns72::packed_planes*columns72::A : p.volume;
+    if (p.columns) p.active_count = int(c.support.active.size());
     p.overlap = p.nkb && std::any_of(q, q+matrix_elems, [](double a) { return a != 0.0; });
     const size_t per_lane = (size_t(p.volume) + 2*size_t(p.nproj))*sizeof(Z);
     p.tile = std::min({max_tile, p.bands, std::max(1, int(tile_target/per_lane))});
@@ -539,8 +570,15 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
     const auto t2 = Clock::now();
     // The sparse input keeps its zero complement because both FFTs are
     // out-of-place.  Clear it once per lease, not once per operator apply.
-    CHECK(hipMemsetAsync(p.sparse, 0, size_t(p.volume)*p.tile*sizeof(Z), p.stream));
+    CHECK(hipMemsetAsync(p.sparse, 0, size_t(p.input_width)*p.tile*sizeof(Z), p.stream));
     p.fft = c.prepare_fft({nz, ny, nx}); // Fortran x index is contiguous
+    if (p.columns) {
+        c.roots.prepare(p.fft, p.stream, p.grid, p.recip, p.tile);
+        upload(p.twiddles, c.roots.table, sizeof(c.roots.table), p.stream);
+        upload(p.plane, c.support.slot.data(), columns72::N*sizeof(int), p.stream);
+        upload(p.active, c.support.active.data(), p.active_count*sizeof(int), p.stream);
+        upload(p.input_map, c.support.packed.data(), size_t(p.n)*sizeof(int), p.stream);
+    }
     const auto t3 = Clock::now();
     const char *opt = std::getenv("QE_DCU_SHORT_PROJ");
     p.short_products = p.nproj && p.n <= 2048 && unsigned(p.nproj) <= short_block &&
@@ -593,7 +631,7 @@ void setup(Cache &c, int nx, int ny, int nz, int lda, const int *map1, const dou
                      "nkb=%d k_active=%d nonzero_Q=%d tile=%d fft_work_bytes=%zu setup_zgemms=%llu "
                      "setup_slab_s=%.9f fft_plan_s=%.9f upload_sync_s=%.9f\n",
                      dev.gcnArchName, nx, ny, nz, p.n, p.bands, p.nkb, p.k, int(p.overlap), p.tile,
-                     c.work_sizes[p.tile-1], static_cast<unsigned long long>(setup_gemms),
+                     c.work_sizes[(p.columns ? 2*p.tile : p.tile)-1], static_cast<unsigned long long>(setup_gemms),
                      std::chrono::duration<double>(t2-t1).count(),
                      std::chrono::duration<double>(t3-t2).count(),
                      std::chrono::duration<double>(t4-t3).count());
@@ -606,6 +644,26 @@ bool intersects(const void *a, size_t na, const void *b, size_t nb)
     const auto x = reinterpret_cast<std::uintptr_t>(a), y = reinterpret_cast<std::uintptr_t>(b);
     return x <= y ? y-x < na : x-y < nb;
 }
+void local_product(Cache &c, hipfftHandle fft, int live)
+{
+    Problem &p = c.p;
+    CHECK(hipfftExecZ2Z(fft, p.sparse, p.grid, HIPFFT_BACKWARD));
+    if (p.columns) {
+        const auto forward = c.prepare_fft(c.shape, 2*live);
+        columns72::launch<1>(live, p.grid, p.recip, p.plane, p.v, p.active,
+                             p.active_count, p.twiddles, p.stream);
+        CHECK(hipfftExecZ2Z(forward, p.recip, p.grid, HIPFFT_FORWARD));
+        columns72::launch<-1>(live, p.grid, p.recip, p.plane, p.v, p.active,
+                              p.active_count, p.twiddles+1, p.stream);
+    } else {
+        multiply_v<<<blocks(p.volume, live), threads, 0, p.stream>>>(p.volume, p.v, p.grid);
+        check(hipGetLastError(), "multiply_v launch");
+        CHECK(hipfftExecZ2Z(fft, p.grid, p.recip, HIPFFT_FORWARD));
+    }
+    p.local_columns += live;
+    return;
+}
+
 void apply_tile(Cache &c, int live, const Z *x, const double *e, Z *out)
 {
     Problem &p = c.p;
@@ -619,12 +677,9 @@ void apply_tile(Cache &c, int live, const Z *x, const double *e, Z *out)
     // complement remains zero across applies, eliminating the full-grid clear.
     const hipfftHandle fft = c.prepare_fft(c.shape, live);
     const dim3 pw = blocks(p.n, live);
-    scatter<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, x, p.sparse);
+    scatter<<<pw, threads, 0, p.stream>>>(p.n, p.input_width, p.input_map, x, p.sparse);
     check(hipGetLastError(), "scatter launch");
-    CHECK(hipfftExecZ2Z(fft, p.sparse, p.grid, HIPFFT_BACKWARD));
-    multiply_v<<<blocks(p.volume, live), threads, 0, p.stream>>>(p.volume, p.v, p.grid);
-    check(hipGetLastError(), "multiply_v launch");
-    CHECK(hipfftExecZ2Z(fft, p.grid, p.recip, HIPFFT_FORWARD));
+    local_product(c, fft, live);
     gather_kinetic<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, e, x, p.recip, 1.0/p.volume, out);
     check(hipGetLastError(), "gather_kinetic launch");
 
@@ -641,7 +696,7 @@ void apply_direction_tile(Cache &c, int live, const Z *g, const double *diag,
     Problem &p = c.p;
     const hipfftHandle fft = c.prepare_fft(c.shape, live);
     const dim3 pw = blocks(p.n, live);
-    form_direction_scatter<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, first,
+    form_direction_scatter<<<pw, threads, 0, p.stream>>>(p.n, p.input_width, p.input_map, first,
                                                          selection, g, diag, e, previous,
                                                          direction, shifts, p.sparse);
     check(hipGetLastError(), "form_direction_scatter launch");
@@ -649,10 +704,7 @@ void apply_direction_tile(Cache &c, int live, const Z *g, const double *diag,
         project(c, p.n, p.nproj, live, p.basis, direction, p.coeff, p.apply_gemms);
         weight(p, p.nproj, live, p.d, p.q, shifts);
     }
-    CHECK(hipfftExecZ2Z(fft, p.sparse, p.grid, HIPFFT_BACKWARD));
-    multiply_v<<<blocks(p.volume, live), threads, 0, p.stream>>>(p.volume, p.v, p.grid);
-    check(hipGetLastError(), "multiply_v launch");
-    CHECK(hipfftExecZ2Z(fft, p.grid, p.recip, HIPFFT_FORWARD));
+    local_product(c, fft, live);
     gather_kinetic<<<pw, threads, 0, p.stream>>>(p.n, p.volume, p.map, p.t, shifts,
                                                  direction, p.recip, 1.0/p.volume, applied);
     check(hipGetLastError(), "gather_kinetic launch");
@@ -937,6 +989,10 @@ extern "C" int qe_dcu_op_end(void *ctx)
 #endif
         Problem &p = c.p;
         CHECK(hipStreamSynchronize(p.stream));
+        if (p.calls && trace_enabled() && std::getenv("QE_PH_COLUMN_FFT"))
+            std::fprintf(stderr, "QE_PH_COLUMN_FFT mode=%d calls=%llu columns=%llu active=%d\n",
+                         int(p.columns), static_cast<unsigned long long>(p.calls),
+                         static_cast<unsigned long long>(p.local_columns), p.active_count);
         if (p.calls && !c.traced_apply && trace_enabled()) {
             // Host bytes count explicit H2D/D2H array payload, not launch parameters.
             std::fprintf(stderr, "QE_DCU_RESPONSE op=apply completed=1 calls=%llu fft_execs=%llu "
