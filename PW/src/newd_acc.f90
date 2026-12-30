@@ -134,6 +134,8 @@ SUBROUTINE newq_acc(vr,deeq,skip_vltot)
   USE fft_base,             ONLY : dfftp
   USE fft_rho,              ONLY : rho_r2g
   USE gvect,                ONLY : g, gg, ngm, gstart, mill, eigts1, eigts2, eigts3
+  USE qvan2_shells,         ONLY : qvan2_batch, use_qvan2_shells
+  USE io_global,            ONLY : stdout, ionode
   USE lsda_mod,             ONLY : nspin
   USE scf,                  ONLY : vltot
   USE uspp_param,           ONLY : upf, lmaxq, nh, nhm
@@ -156,6 +158,8 @@ SUBROUTINE newq_acc(vr,deeq,skip_vltot)
   INTEGER, PARAMETER :: nab_batch_max = 128
   INTEGER :: ngm_s, ngm_e, ngm_l
   ! starting/ending indices, local number of G-vectors
+  INTEGER :: nr
+  LOGICAL :: shells
   INTEGER :: ig, nt, ih, jh, na, is, ijh, nij, nb, nab, nhnt
   ! counters on g vectors, atom type, beta functions x 2,
   !   atoms, spin, aux, aux, beta func x2 (again)
@@ -174,6 +178,7 @@ SUBROUTINE newq_acc(vr,deeq,skip_vltot)
 #if defined(QE_DCU_AUG)
   IF (try_dcu_aug_newq(vr,deeq,skip_vltot)) RETURN
 #endif
+  shells = use_qvan2_shells()
   IF ( gamma_only ) THEN
      fact = 2.0_dp
   ELSE
@@ -248,13 +253,18 @@ SUBROUTINE newq_acc(vr,deeq,skip_vltot)
         ! ... Compute and store Q(G) for this atomic species
         ! ... (without structure factor)
         !
-        ijh = 0
-        DO ih = 1, nhnt
-           DO jh = ih, nhnt
-              ijh = ijh + 1
-              CALL qvan2 ( ngm_l, ih, jh, nt, qmod, omega, qgm(1,ijh), ylmk0 )
+        IF (shells) THEN
+           CALL qvan2_batch(ngm_l, nhnt, nt, qmod, omega, ylmk0, qgm, nr)
+           IF (ionode) WRITE(stdout,'(A,3(1X,I0))') 'QE_QVAN2_SHELLS newq species/G/radii:', nt, ngm_l, nr
+        ELSE
+           ijh = 0
+           DO ih = 1, nhnt
+              DO jh = ih, nhnt
+                 ijh = ijh + 1
+                 CALL qvan2 ( ngm_l, ih, jh, nt, qmod, omega, qgm(1,ijh), ylmk0 )
+              END DO
            END DO
-        END DO
+        ENDIF
         !
         DO nb_start = 1, nab, nab_batch_max
            nb_end   = MIN( nb_start+nab_batch_max-1, nab )

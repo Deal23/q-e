@@ -14,6 +14,7 @@ set(src_upflib
     paw_variables.f90
     pseudo_types.f90
     qvan2.f90
+    qvan2_shells.f90
     radial_grids.f90
     read_cpmd.f90
     read_fhi.f90

@@ -29,6 +29,8 @@ MODULE lr_augmentation_geometry
   USE paw_variables,        ONLY : okpaw
   USE qpoint,               ONLY : xq, eigqts
   USE qrad_mod,             ONLY : tab_qrad
+  USE qvan2_shells,         ONLY : qvan2_batch, use_qvan2_shells
+  USE io_global,            ONLY : stdout, ionode
   USE uspp,                 ONLY : okvan, indv, nhtolm
   USE uspp_param,           ONLY : upf, lmaxq, nh, nhm, nbetam
   !
@@ -68,6 +70,8 @@ CONTAINS
   TYPE(lr_augmentation_geometry_type), POINTER, INTENT(OUT) :: cache
   !
   INTEGER :: nt, na, ih, jh, ijh, ig, ientry, n_entries
+  INTEGER :: nr, nij
+  LOGICAL :: shells
   INTEGER :: is1, is2, is3
   REAL(DP), ALLOCATABLE :: qmod(:), ylmk0(:,:)
   COMPLEX(DP), ALLOCATABLE :: qgm(:)
@@ -114,7 +118,9 @@ CONTAINS
   ! qpg and qmod are computed by exactly the same FP64 operations as setqmod
   ! in the original routines.
   !
-  ALLOCATE(qmod(ngm), ylmk0(ngm,lmaxq*lmaxq), qgm(ngm))
+  shells = use_qvan2_shells()
+  ALLOCATE(qmod(ngm), ylmk0(ngm,lmaxq*lmaxq))
+  IF (.NOT.shells) ALLOCATE(qgm(ngm))
   CALL setqmod(ngm, xq, g, qmod, cache%qpg)
   CALL ylmr2(lmaxq*lmaxq, ngm, cache%qpg, qmod, ylmk0)
   DO ig = 1, ngm
@@ -124,17 +130,23 @@ CONTAINS
   ientry = 0
   DO nt = 1, nsp
      IF ( upf(nt)%tvanp ) THEN
+        IF (shells) THEN
+           nij = nh(nt)*(nh(nt)+1)/2
+           CALL qvan2_batch(ngm, nh(nt), nt, qmod, omega, ylmk0, &
+                            cache%qgm_all(:,ientry+1:ientry+nij), nr)
+           IF (ionode) WRITE(stdout,'(A,3(1X,I0))') 'QE_QVAN2_SHELLS lr species/G/radii:', nt, ngm, nr
+        ENDIF
         ijh = 0
         DO ih = 1, nh(nt)
            DO jh = ih, nh(nt)
               ijh = ijh + 1
               ientry = ientry + 1
-              CALL qvan2(ngm, ih, jh, nt, qmod, omega, qgm, ylmk0)
               cache%nt_map(ientry) = nt
               cache%ijh_map(ientry) = ijh
-              DO ig = 1, ngm
-                 cache%qgm_all(ig,ientry) = qgm(ig)
-              ENDDO
+              IF (.NOT.shells) THEN
+                 CALL qvan2(ngm, ih, jh, nt, qmod, omega, qgm, ylmk0)
+                 cache%qgm_all(:,ientry) = qgm
+              ENDIF
            ENDDO
         ENDDO
      ENDIF
@@ -152,7 +164,8 @@ CONTAINS
      ENDDO
   ENDDO
   !
-  DEALLOCATE(qmod, ylmk0, qgm)
+  DEALLOCATE(qmod, ylmk0)
+  IF (ALLOCATED(qgm)) DEALLOCATE(qgm)
   !
   ! Keep these arrays device-resident for LR calls.  Pulay accesses the host
   ! copies; qvan2 has already synchronized the newly built qgm values.

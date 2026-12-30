@@ -19,6 +19,7 @@ rhoat_mod.o \
 rhoc_mod.o \
 vloc_mod.o \
 qvan2.o \
+qvan2_shells.o \
 dqvan2.o \
 gen_us_dj.o \
 gen_us_dy.o \
