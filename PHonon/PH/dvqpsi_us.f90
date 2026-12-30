@@ -156,6 +156,7 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
           CALL errore('dvqpsi_us','device local response declined; CPU fallback forbidden',1)
   END IF
   IF (.NOT. dcu_local_done) THEN
+#endif
   ! Now we compute dV_loc/dtau * psi in real space
   !
   do ibnd = 1, nbnd
@@ -207,7 +208,7 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
         end if
      enddo
   enddo
-#endif
+#ifdef QE_DCU_LR_GRID
   END IF
   IF (allocated(dvpsi_dev)) THEN
      audit_max=MAXVAL(ABS(dvpsi_dev-dvpsi))
@@ -216,6 +217,7 @@ subroutine dvqpsi_us (ik, uact, addnlcc, becp1, alphap)
           ' host=',dvpsi(audit_at(1),audit_at(2)),' device=',dvpsi_dev(audit_at(1),audit_at(2))
      call errore('dvqpsi_us','QE_DCU_DVQPSI_AUDIT stop',1)
   END IF
+#endif
   !$acc end data
   !
   deallocate (aux2)

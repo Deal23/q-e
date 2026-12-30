@@ -190,10 +190,8 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
       dcu_strict=env_status == 0 .AND. env_length == 1 .AND. env_value == '1'
       IF (dcu_strict) CALL errore('d2ionq','QE_DCU_D2ION_STRICT=1 but device G-space declined; CPU fallback forbidden',1)
    END IF
-#else
-   dcu_done=.FALSE.
-#endif
    IF (.NOT. dcu_done) THEN
+#endif
 !$omp parallel do &
 !$omp private(na, na_l, na_i, nta, dy2, nb, nb_i, ntb, zvab, dtau, argq, dy1) &
 !$omp private(ng, arg, fnat, facg, icart, jcart) shared(dy3,atomo_l) &
@@ -239,6 +237,7 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
      dy3( na_i + 1: na_i+3,  na_i + 1:na_i+3) = dy3( na_i+1: na_i+3,  na_i+1:na_i+3) - dy2(1:3,1:3)
   enddo
 !$omp end parallel do
+#ifdef QE_DCU_LR_GRID
    IF (allocated(dy3_dev)) THEN
       audit_max=MAXVAL(ABS(dy3_dev-dy3))
       audit_at=MAXLOC(ABS(dy3_dev-dy3))
@@ -255,6 +254,7 @@ subroutine d2ionq( nat, ntyp, ityp, zv, tau, alat, omega, q, at, &
       call errore('d2ionq','QE_DCU_D2ION_AUDIT stop',1)
    END IF
    END IF
+#endif
   deallocate(facq, fac)
   !
   CALL block_distribute(nat_l, me_bgrp, nproc_bgrp, na_s, na_e, mykey ) 
