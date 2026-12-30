@@ -72,6 +72,9 @@ SUBROUTINE solve_linter (irr, imode0, dfpt_data)
   USE dfpt_kernels,         ONLY : dfpt_kernel
   USE phus,                 ONLY : becsumort
   USE recover_mod,          ONLY : write_rec
+#ifdef QE_DCU_LR_GRID
+  USE shared_pulay,         ONLY : sharing, load_shared_pulay
+#endif
   !
   IMPLICIT NONE
   !
@@ -245,9 +248,15 @@ SUBROUTINE solve_linter (irr, imode0, dfpt_data)
      IF (okvan) THEN
         ! Pulay correction to density due to augmentation charge
         ALLOCATE(dfpt_data%drhop_pulay(dfftp%nnr, nspin_mag, npe))
+#ifdef QE_DCU_LR_GRID
+        IF (.NOT. sharing) THEN
+#endif
         DO ipert = 1, npe
            CALL get_buffer(dfpt_data%drhop_pulay(1, 1, ipert), lrdrhous, iudrhous, imode0 + ipert)
         ENDDO
+#ifdef QE_DCU_LR_GRID
+        ENDIF
+#endif
      ENDIF
      !
      IF (okpaw) THEN
@@ -266,8 +275,17 @@ SUBROUTINE solve_linter (irr, imode0, dfpt_data)
   !
   !    Solve DFPT fixed-point equation
   !
+#ifdef QE_DCU_LR_GRID
+  IF (sharing) THEN
+     CALL dfpt_kernel('PHONON', npe, iter0, lrbar, iubar, dr2, dfpt_data, irr, imode0, &
+                      write_rec_callback=write_rec, stop_callback=stop_smoothly_ph, load_pulay=load_shared_pulay)
+  ELSE
+#endif
   CALL dfpt_kernel('PHONON', npe, iter0, lrbar, iubar, dr2, dfpt_data, irr, imode0, &
                    write_rec_callback = write_rec, stop_callback = stop_smoothly_ph)
+#ifdef QE_DCU_LR_GRID
+  ENDIF
+#endif
   !
 155 CONTINUE
   !

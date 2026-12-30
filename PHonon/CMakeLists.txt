@@ -220,6 +220,7 @@ target_link_libraries(qe_phonon_ph
         qe_xclib)
 
 if(QE_DCU_LR_GRID)
+    target_sources(qe_phonon_ph PRIVATE PH/shared_pulay.f90 PH/pulay_map.c)
     # addusddens_pulay calls the ordered HIP accumulator directly.  qe_pw may
     # already propagate this library, but the direct edge makes ph.x's symbol
     # requirement explicit without affecting CPU-only builds.

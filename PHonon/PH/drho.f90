@@ -51,6 +51,7 @@ subroutine drho
   USE fft_interfaces, ONLY : fft_interpolate
 #ifdef QE_DCU_LR_GRID
   USE dcu_grid_iface, ONLY : try_dcu_dvlocall, try_dcu_drho_end, try_dcu_drho_pending
+  USE shared_pulay, ONLY : begin_pulay, publish_pulay, shared_density, sharing
 #endif
 
   implicit none
@@ -69,7 +70,7 @@ subroutine drho
 
   real(DP), allocatable :: wgg (:,:,:)
 #ifdef QE_DCU_LR_GRID
-  logical :: dcu_dvlocall, dcu_resident
+  logical :: dcu_dvlocall, dcu_resident, reader
 #endif
   ! the weight of each point
 
@@ -89,6 +90,9 @@ subroutine drho
 !  The PAW case requires dbecsumort so we recalculate this starting part
 !  This will be changed soon
 !
+#ifdef QE_DCU_LR_GRID
+  CALL begin_pulay(reader)
+#endif
   if (all_done) return
   if ((rec_code_read >=-20 .and..not.okpaw)) return
 
@@ -102,6 +106,14 @@ subroutine drho
   call compute_becsum_ph()
   !
   call compute_alphasum()
+#ifdef QE_DCU_LR_GRID
+  ! Every worker needs the local projector sums. Only the first one needs
+  ! dyn00 and constructs the static density for all displacement patterns.
+  IF (reader) THEN
+     CALL stop_clock('drho')
+     RETURN
+  ENDIF
+#endif
   !
   !    then compute the weights
   !
@@ -280,6 +292,12 @@ subroutine drho
      ! Save buffers for all perturbations in batch
      do iper = 1, npe_total
         nu_i = mode_batch_start + iper
+#ifdef QE_DCU_LR_GRID
+        IF (sharing) THEN
+           shared_density(:,nu_i) = drhoust(:,1,iper)
+           CYCLE
+        ENDIF
+#endif
         call save_buffer (drhoust (1, 1, iper), lrdrhous, iudrhous, nu_i)
      enddo
   enddo
@@ -288,6 +306,9 @@ subroutine drho
    !
    IF (okpaw) call mp_sum ( becsumort, inter_pool_comm )
 
+#ifdef QE_DCU_LR_GRID
+  IF (sharing) CALL publish_pulay(mode)
+#endif
   deallocate (drhoust)
   deallocate (dvlocin)
   deallocate (dbecsum)

@@ -40,6 +40,9 @@ subroutine drhodvus (irr, imode0, dvscfin, npe)
   USE mp,        ONLY : mp_sum
 
   USE lrus,      ONLY : int3_paw
+#ifdef QE_DCU_LR_GRID
+  USE shared_pulay, ONLY : sharing, shared_density
+#endif
   
   implicit none
 
@@ -62,7 +65,11 @@ subroutine drhodvus (irr, imode0, dvscfin, npe)
 
   complex(DP) :: dyn1 (3 * nat, 3 * nat)
   ! the dynamical matrix
-  complex(DP), allocatable ::  drhous (:,:)
+  complex(DP), allocatable, target :: drhous(:,:)
+  complex(DP), pointer, contiguous :: column(:)
+#ifndef QE_DCU_LR_GRID
+  logical, parameter :: sharing = .false.
+#endif
   ! the change of the charge
 
   if (.not.okvan) then
@@ -70,7 +77,10 @@ subroutine drhodvus (irr, imode0, dvscfin, npe)
      return
   endif
   call start_clock ('drhodvus')
-  allocate (drhous ( dfftp%nnr, nspin_mag))
+  IF (.NOT. sharing) THEN
+     ALLOCATE(drhous(dfftp%nnr, nspin_mag))
+     column(1:SIZE(drhous)) => drhous
+  ENDIF
   dyn1 (:,:) = (0.d0, 0.d0)
   nrtot = dfftp%nr1 * dfftp%nr2 * dfftp%nr3
   mode0 = 0
@@ -78,14 +88,19 @@ subroutine drhodvus (irr, imode0, dvscfin, npe)
      do ipert = 1, npert (irr1)
         nu_j = mode0 + ipert
         ! FIXME : use zgemm instead of zgemv 
-        call get_buffer (drhous,  lrdrhous, iudrhous, nu_j)
+#ifdef QE_DCU_LR_GRID
+        ! Cross terms require every column, including other workers' modes.
+        IF (sharing) column => shared_density(:,nu_j)
+#endif
+        IF (.NOT. sharing) CALL get_buffer(drhous, lrdrhous, iudrhous, nu_j)
         CALL zgemv('C',dfftp%nnr*nspin_mag, npert(irr), &
                    cmplx(omega/dble(nrtot), 0._dp,kind=dp),  dvscfin(1,1,1), dfftp%nnr*nspin_mag,&
-                   drhous(1,1),1,cmplx(1._dp, 0._dp,kind=dp), dyn1(imode0+1,nu_j),1)  
+                   column,1,cmplx(1._dp, 0._dp,kind=dp), dyn1(imode0+1,nu_j),1)
      enddo
      mode0 = mode0 + npert (irr1)
   enddo
-  deallocate (drhous)
+  NULLIFY(column)
+  IF (ALLOCATED(drhous)) DEALLOCATE(drhous)
   !
   ! collect contributions from all pools (sum over k-points)
   !
