@@ -100,6 +100,10 @@ case "$mode" in
     ;;
   dcu)
     : "${DCU_BIN:?Set DCU_BIN to the HIP executable directory}"
+    if [[ -n ${GPU_MAX_HW_QUEUES+x} ]]; then
+      echo "Unset GPU_MAX_HW_QUEUES before starting the DCU comparison" >&2
+      exit 2
+    fi
     bounds=(1 7 14 19 26 32 37 41 45)
     card=(--gres=dcu:bw1000:1)
     export QE_FFTW_ESTIMATE=1 ROCBLAS_DEFAULT_ATOMICS_MODE=0
@@ -179,6 +183,20 @@ overlap and disjoint CPU affinities. Each DCU task must see the same
 single card and start a separate MPI world of size one. The wrapper here
 is for Open MPI 4 with Slurm; check your site's launcher policy.
 
+When several PH processes share one card, try `ph_one_queue=1` before
+this block. This requests a limit of one HIP hardware queue **per PH
+process** on runtimes that support `GPU_MAX_HW_QUEUES`. Leave
+`ph_one_queue` unset for the control. The export stays inside the DCU
+worker subshell so PW and the separate recovery step keep their original
+environment.
+
+Check the variable inside each MPI child before `ph.x` starts. Use a
+runtime trace if you need the actual queue count. Alternate the two
+settings in fresh runs on the same device with
+fixed CPU affinities, group boundaries, binaries and I/O settings. Compare
+the full elapsed time and verify the iteration counts and output files.
+The effect can depend on the runtime and the number of workers.
+
 ```bash
 if [[ $mode == cpu ]]; then
   pids=()
@@ -192,6 +210,11 @@ if [[ $mode == cpu ]]; then
   ((failed == 0))
 else
   (
+    case ${ph_one_queue:-0} in
+      0) ;;
+      1) export GPU_MAX_HW_QUEUES=1 ;;
+      *) echo "ph_one_queue must be 0 or 1" >&2; exit 2 ;;
+    esac
     for key in CG DGRAD DVQPSI D2ION SYM PULAY DVANQQ NEWDQ LR_AUG DVLOCALL; do
       export "QE_DCU_$key=1" "QE_DCU_${key}_STRICT=1"
       if [[ $key != DVQPSI ]]; then export "QE_DCU_${key}_TRACE=1"; fi
