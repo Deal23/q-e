@@ -12,6 +12,9 @@ file [README_GPU.md](README_GPU.md). Go to the directory where this file is.
 
 For the experimental HIP fork, see the [CPU and single-DCU Gamma
 phonon guide](PHonon/DCU_GAMMA.md) for Slurm layouts and numerical checks.
+The [DCU development guide](Doc/dcu/README.md) covers testing changes.
+The [2026-12-30 handoff](Doc/dcu/handoff-2026-12-30.md) records the
+tested revisions, timing results and remaining numerical questions.
 
 Using "make"
 (`[]` means "optional"):
