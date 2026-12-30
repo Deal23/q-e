@@ -122,6 +122,12 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
                                     dbecsum_cond_nc, drhos_cond, ef_shift_wfc_twochem
    USE localdos_mod,         ONLY : localdos_new
    USE constrained_dfpt,     ONLY : cdfpt
+   USE mp_world,             ONLY : nproc
+   USE qpoint,               ONLY : nksq
+   USE wvfct,                ONLY : npwx, nbnd
+   USE realus,               ONLY : real_space
+   USE control_flags,        ONLY : gamma_only
+   USE xc_lib,               ONLY : exx_is_active
    !
    IMPLICIT NONE
    !
@@ -175,6 +181,11 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    ! Misc work space
    COMPLEX(DP), ALLOCATABLE :: dbecsum_nc(:,:,:,:,:), dbecsum_nc_trev(:,:,:,:,:)
    ! dbecsum: the derivative of becsum
+   COMPLEX(DP), ALLOCATABLE :: s_evq(:,:,:)
+   !! Optional S|psi> for each electronic k point, local to one representation.
+   INTEGER, PARAMETER :: max_overlap_elements = 256 * 1024**2 / 16
+   INTEGER :: flag_length, flag_status
+   CHARACTER :: flag
    !
    LOGICAL :: all_conv
    !! True if sternheimer_kernel is converged at all k points and perturbations
@@ -277,6 +288,20 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
    !
    IF (twochem) CALL allocate_twochem(npert, nsolv)
    !
+   ! S and the ground-state orbitals are fixed throughout this static solve.
+   ! The first iteration fills all k points. Do not enter on a restart.
+#if !defined(_OPENACC) && !defined(__CUDA)
+   IF (code == 'PHONON' .AND. iter0 == 0 .AND. lmetq0 .AND. lgauss .AND. .NOT. ltetra .AND. &
+       nproc == 1 .AND. nksq > 1 .AND. nspin == 1 .AND. .NOT. noncolin .AND. .NOT. twochem .AND. &
+       okvan .AND. .NOT. okpaw .AND. .NOT. lda_plus_u .AND. .NOT. gamma_only .AND. .NOT. real_space) THEN
+      CALL get_environment_variable('QE_PH_REUSE_SPSI', flag, LENGTH=flag_length, STATUS=flag_status)
+      IF (flag_status == 0 .AND. flag_length == 1 .AND. flag == '1') THEN
+         IF (.NOT. exx_is_active() .AND. npwx <= max_overlap_elements / nbnd / nksq) &
+            ALLOCATE(s_evq(npwx, nbnd, nksq))
+      ENDIF
+   ENDIF
+#endif
+   !
    ! Loop over DFPT self-consistent iterations
    !
    do kter = 1, niter_ph
@@ -343,7 +368,7 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
                IF (isolv == 1) THEN
                   CALL sternheimer_kernel(first_iter, isolv==2, npert, lrdvpsi, iudvpsi, &
                      thresh, dfpt_data%dvscfs, all_conv, averlt, dfpt_data%drhos, dfpt_data%dbecsum, &
-                     dbecsum_nc)
+                     dbecsum_nc, s_evq=s_evq)
                ELSE
                   CALL sternheimer_kernel(first_iter, isolv==2, npert, lrdvpsi, iudvpsi, &
                      thresh, dfpt_data%dvscfs, all_conv, averlt, dfpt_data%drhos, dfpt_data%dbecsum, &
@@ -544,6 +569,7 @@ SUBROUTINE dfpt_kernel(code, npert, iter0, lrdvpsi, iudvpsi, dr2, dfpt_data, &
       IF (convt) EXIT
       !
    ENDDO ! iteration
+   IF (ALLOCATED(s_evq)) DEALLOCATE(s_evq)
    !
    ! Update the responses with the Fermi energy shift
    !

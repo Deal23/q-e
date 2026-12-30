@@ -11,7 +11,7 @@ MODULE response_kernels
 CONTAINS
 SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi, &
          thresh, dvscfins, all_conv, avg_iter, drhoout, dbecsum, dbecsum_nc, &
-         exclude_hubbard)
+         exclude_hubbard, s_evq)
    !----------------------------------------------------------------------------
    !! Compute the density response to the perturbation dV = dV_bare + dV_ind by the
    !! non-interacting susceptibility. Solve Sternheimer equation
@@ -112,6 +112,9 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    !! becsum with dpsi
    COMPLEX(DP), INTENT(INOUT), OPTIONAL :: dbecsum_nc(nhm, nhm, nat, nspin, npert)
    !! becsum with dpsi. Used if noncolin is true.
+   COMPLEX(DP), INTENT(INOUT), OPTIONAL :: s_evq(npwx, nbnd, nksq)
+   !! Absent for an unallocated actual argument. Only used by scalar static PH.
+   INTEGER :: overlap_builds
    !
    LOGICAL :: conv_root
    !! true if linear system is converged
@@ -173,6 +176,7 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
    all_conv = .TRUE.
    tot_num_iter = 0
    tot_cg_calls = 0
+   overlap_builds = 0
    !
    DO ik = 1, nksq
       ikk  = ikks(ik)
@@ -261,7 +265,14 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
          !
          ! Orthogonalize dvpsi to valence states
          !
-         CALL orthogonalize(dvpsi, evq, ikmk, ikmkmq, dpsi, npwq, .FALSE.)
+         IF (PRESENT(s_evq)) THEN
+            ! Only the overlap is invariant. Project each new right-hand side
+            ! with the usual weights and matrix products in orthogonalize.
+            IF (first_iter .AND. ipert == 1) overlap_builds = overlap_builds + 1
+            CALL orthogonalize(dvpsi, evq, ikmk, ikmkmq, s_evq(:,:,ik), npwq, .NOT. first_iter .OR. ipert > 1)
+         ELSE
+            CALL orthogonalize(dvpsi, evq, ikmk, ikmkmq, dpsi, npwq, .FALSE.)
+         ENDIF
          !
          ! Initial guess for dpsi
          !
@@ -344,6 +355,8 @@ SUBROUTINE sternheimer_kernel(first_iter, time_reversed, npert, lrdvpsi, iudvpsi
       ENDDO ! ipert
    ENDDO ! ik
    !
+   IF (PRESENT(s_evq)) WRITE(stdout,'(5X,A,2(1X,I0))') &
+      'QE_PH_REUSE_SPSI builds/reuses:', overlap_builds, tot_cg_calls - overlap_builds
    CALL mp_sum(tot_num_iter, inter_pool_comm)
    CALL mp_sum(tot_cg_calls, inter_pool_comm)
    avg_iter = REAL(tot_num_iter, DP) / REAL(tot_cg_calls, DP)

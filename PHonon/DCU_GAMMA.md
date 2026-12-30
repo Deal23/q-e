@@ -324,6 +324,34 @@ Worker zero reads its own irrep zero, checks the patterns and gathers
 the contiguous ranges in order. The nominal wait limit is 120 seconds
 per peer. Never reuse the `.ph-collect-*` files from a previous run.
 
+### Optional reuse of the ground-state overlap
+
+For a one-rank PH worker, set `export QE_PH_REUSE_SPSI=1` inside the PH
+subshell before `srun`. Leave it unset for the control. Rebuild the
+linear-response modules and their callers together. The four-rank CPU
+groups above keep the original path.
+
+At fixed Gamma, the overlap operator `S` and the ground-state orbitals
+are unchanged during a static response solve. The first perturbation
+builds `S|psi>` once per electronic k point. Later perturbations and
+iterations reuse it. Each right-hand side is still projected separately.
+The workspace is released after the irrep. Each worker needs
+`16 * npwx * nbnd * nksq` bytes; above 256 MiB the original path is used.
+
+Use this option for fresh scalar USPP calculations with smearing and
+multiple electronic k points. It excludes PAW, real-space projectors,
+magnetism, hybrid exchange, Hubbard corrections, two chemical potentials,
+constrained DFPT, finite frequencies and resumed iterations. OpenACC
+and CUDA builds keep the original path. Look for
+`QE_PH_REUSE_SPSI builds/reuses:` in the PH log. The first iteration should
+report one build per k point; subsequent iterations should report zero.
+
+For a CPU check in a fresh directory, run
+`python3 "$QE_SRC/PHonon/check_gamma_spsi.py" "$CPU_BIN"` with the
+bundled silicon USPP available in the source tree. Add
+`--launcher 'srun -n1 -c1'` if needed. Compare full cold runs separately
+before choosing this option for a workload.
+
 ### Assemble and compare
 
 For the CPU result, recover the combined XML once. For the DCU result,
